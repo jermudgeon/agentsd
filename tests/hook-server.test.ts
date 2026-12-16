@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { HookServer } from "../src/hook-server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HookServer, type HookServerOptions } from "../src/hook-server";
 import { SessionManager } from "../src/session-manager";
 import { State } from "../src/types";
 
@@ -9,7 +9,7 @@ let manager: SessionManager;
 let server: HookServer;
 let baseUrl: string;
 
-async function startServer(options: { debugEnabled?: boolean; permissionTimeoutMs?: number } = {}) {
+async function startServer(options: HookServerOptions = {}) {
   manager = new SessionManager();
   server = new HookServer(manager, 0, options);
   await server.start();
@@ -161,5 +161,26 @@ describe("HookServer lifecycle", () => {
     manager = new SessionManager();
     server = new HookServer(manager, port);
     await expect(server.start()).resolves.toBeUndefined();
+  });
+});
+
+describe("HookServer caller PID lookup", () => {
+  const post = (event: string) =>
+    fetch(`${baseUrl}/hooks/${event}`, { method: "POST", body: JSON.stringify({ session_id: SESSION_A }) });
+
+  it("runs at most one lookup per session at a time, so a hung lookup cannot pile up", async () => {
+    let finish: (pid: number | null) => void = () => {};
+    const callerPid = vi.fn(() => new Promise<number | null>((resolve) => { finish = resolve; }));
+    await startServer({ callerPid });
+
+    for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse"]) {
+      expect((await post(event)).status).toBe(200);
+    }
+    expect(callerPid).toHaveBeenCalledTimes(1);
+
+    finish(9001);
+    await vi.waitFor(() => expect(manager.getSnapshot()[0].pid).toBe(9001));
+    await post("PreToolUse");
+    expect(callerPid).toHaveBeenCalledTimes(2);
   });
 });
