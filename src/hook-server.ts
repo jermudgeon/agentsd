@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import streamDeck from "@elgato/streamdeck";
 import type { SessionManager } from "./session-manager";
 import type { HookEventName, HookPayload } from "./types";
+import { callerPid } from "./util/caller-pid";
 
 const VALID_EVENTS = new Set<HookEventName>([
   "SessionStart", "SessionEnd", "UserPromptSubmit",
@@ -26,6 +26,8 @@ export interface HookServerOptions {
   debugEnabled?: boolean;
   /** PermissionRequest hold-open timeout in ms. Defaults to 100s. */
   permissionTimeoutMs?: number;
+  /** Finds the PID behind a hook request's remote port. Defaults to a bounded lsof lookup. */
+  callerPid?: (remotePort: number) => Promise<number | null>;
 }
 
 export class HookServer {
@@ -33,6 +35,9 @@ export class HookServer {
   private readonly connections = new Set<Socket>();
   private readonly debugEnabled: boolean;
   private readonly permissionTimeoutMs: number;
+  private readonly callerPid: (remotePort: number) => Promise<number | null>;
+  /** Sessions with a PID lookup in flight; a session never has more than one. */
+  private readonly pidLookups = new Set<string>();
 
   constructor(
     private readonly sessionManager: SessionManager,
@@ -41,6 +46,7 @@ export class HookServer {
   ) {
     this.debugEnabled = options.debugEnabled ?? process.env.AGENTSD_DEBUG === "1";
     this.permissionTimeoutMs = options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS;
+    this.callerPid = options.callerPid ?? ((port) => callerPid(port));
   }
 
   /** Resolved port after start() (useful when constructed with port=0). */
@@ -172,21 +178,15 @@ export class HookServer {
    */
   private resolveCallerPid(req: IncomingMessage, sessionId: string): void {
     const remotePort = req.socket.remotePort;
-    if (!remotePort) return;
-
-    execFile("lsof", ["-i", `TCP:${remotePort}`, "-t", "-sTCP:ESTABLISHED"], (err, stdout) => {
-      if (err || !stdout.trim()) return;
-      // lsof may return multiple PIDs; the first non-self PID is the caller
-      const myPid = process.pid;
-      for (const line of stdout.trim().split("\n")) {
-        const pid = parseInt(line.trim(), 10);
-        if (!isNaN(pid) && pid !== myPid) {
-          this.sessionManager.setSessionPid(sessionId, pid);
-          streamDeck.logger.debug(`Resolved PID ${pid} for session=${sessionId}`);
-          return;
-        }
-      }
-    });
+    if (!remotePort || this.pidLookups.has(sessionId)) return;
+    this.pidLookups.add(sessionId);
+    this.callerPid(remotePort)
+      .then((pid) => {
+        if (pid === null) return;
+        this.sessionManager.setSessionPid(sessionId, pid);
+        streamDeck.logger.debug(`Resolved PID ${pid} for session=${sessionId}`);
+      })
+      .finally(() => this.pidLookups.delete(sessionId));
   }
 }
 
