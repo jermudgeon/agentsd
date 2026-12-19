@@ -98,7 +98,7 @@
   "Icon": "imgs/plugin",
   "Name": "agentsd",
   "Nodejs": {
-    "Version": "20",
+    "Version": "24",
     "Debug": "enabled"
   },
   "OS": [
