@@ -16,10 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Stream Deck app only runs on macOS and Windows; Linux is irrelevant
-        # for an end-user-installable Stream Deck plugin. Drop ubuntu so we
-        # don't pay for a runner that won't catch real user issues.
-        os: [macos-latest, windows-latest]
+        # The plugin manifest declares macOS only, and it relies on the macOS
+        # Keychain and lsof, so macOS is the only runner that tests real use.
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     env:
       TESTAGENT_VERSION: v0.6.2
@@ -45,7 +44,6 @@ jobs:
         run: npm run build
 
       - name: Install testagent (Linux / macOS)
-        if: runner.os != 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,23 +61,6 @@ jobs:
           chmod +x "$HOME/.local/bin/testagent"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Install testagent (Windows)
-        if: runner.os == 'Windows'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          $asset = switch ("${{ runner.arch }}") {
-            "X64"   { "testagent_windows_amd64.zip" }
-            "ARM64" { "testagent_windows_arm64.zip" }
-            default { throw "unsupported windows arch: ${{ runner.arch }}" }
-          }
-          $dest = "$HOME\testagent"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          gh release download $env:TESTAGENT_VERSION -R paultyng/testagent -p $asset -O "$dest\$asset"
-          Expand-Archive -Force -Path "$dest\$asset" -DestinationPath $dest
-          Add-Content -Path $env:GITHUB_PATH -Value $dest
-
       - name: Verify testagent
         run: testagent --help
 
@@ -91,7 +72,6 @@ jobs:
       # `.claude/` must exist before the install script's writeFile call —
       # Claude Code creates it on first run; we pre-create in CI.
       - name: Validate hooks install (Linux / macOS)
-        if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           tmpdir="$(mktemp -d)"
@@ -99,24 +79,8 @@ jobs:
           HOME="$tmpdir" npm run --silent hooks:install
           testagent claude validate --strict --settings "$tmpdir/.claude/settings.json"
 
-      - name: Validate hooks install (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $tmp = Join-Path $env:RUNNER_TEMP "agentsd-hooks-validate"
-          New-Item -ItemType Directory -Force -Path (Join-Path $tmp ".claude") | Out-Null
-          $env:USERPROFILE = $tmp
-          $env:HOME = $tmp
-          npm run --silent hooks:install
-          testagent claude validate --strict --settings "$tmp\.claude\settings.json"
-
       - name: Test (with coverage on macOS)
-        if: runner.os == 'macOS'
         run: npm run test:coverage
-
-      - name: Test
-        if: runner.os != 'macOS'
-        run: npm test
 
       - name: Coverage summary
         if: runner.os == 'macOS' && always() && hashFiles('coverage/coverage-summary.json') != ''
