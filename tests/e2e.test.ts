@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HookServer } from "../src/hook-server";
 import { SessionManager } from "../src/session-manager";
-import type { HookEventName } from "../src/types";
+import { State, type HookEventName } from "../src/types";
 
 // Resolve testagent. CI installs it via `gh release download`; locally devs
 // usually have it via `go install github.com/paultyng/testagent/cmd/testagent@latest`.
@@ -248,7 +248,7 @@ runE2E("E2E via testagent", () => {
     await harness.exitPromise;
   });
 
-  it("PermissionRequest timeout: HookServer auto-denies after permissionTimeoutMs → testagent renders Timed out", async () => {
+  it("PermissionRequest timeout: HookServer answers with no decision after permissionTimeoutMs → prompt handed to the terminal", async () => {
     harness = await startHarness({ permissionTimeoutMs: 200 });
     const sessionId = "e2e-permission-timeout";
 
@@ -264,8 +264,13 @@ runE2E("E2E via testagent", () => {
     await waitForEvent(harness, "SessionStart", sessionId);
 
     harness.child.stdin!.write('/fake-permission-request Bash {}\n');
-    // Don't resolve — HookServer should auto-deny with message "Timed out".
-    await waitForStdout(harness, "permission denied: Timed out", 3_000);
+    // Don't resolve. HookServer answers {} so Claude Code shows its own
+    // prompt; testagent has no prompt and renders a no-decision answer as
+    // "permission timed out: deny". The session keeps waiting for the
+    // terminal's answer.
+    await waitForStdout(harness, "permission timed out: deny", 3_000);
+    const state = harness.manager.getSnapshot().find((s) => s.id === sessionId)?.state;
+    expect(state).toBe(State.AWAITING_PERMISSION);
 
     harness.child.stdin!.write("/exit 0\n");
     harness.child.stdin!.end();
