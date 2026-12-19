@@ -106,8 +106,8 @@
   ],
   "UUID": "com.paultyng.agentsd",
   "Version": "0.1.0.0",
-  "SDKVersion": 2,
+  "SDKVersion": 3,
   "Software": {
-    "MinimumVersion": "6.6"
+    "MinimumVersion": "7.1"
   }
 }
