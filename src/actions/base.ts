@@ -27,5 +27,10 @@ export abstract class ManagedAction extends SingletonAction {
     this.render();
   }
 
+  /** This action's instances on keys; only keys take a title and an image. */
+  protected *keyActions() {
+    for (const act of this.actions) if (act.isKey()) yield act;
+  }
+
   protected abstract render(): void;
 }
