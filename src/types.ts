@@ -35,6 +35,10 @@ export interface HookPayload {
   permission_mode?: string;
   /** Tool name for PreToolUse/PostToolUse events */
   tool_name?: string;
+  /** Identifies the tool call (absent on PermissionRequest) */
+  tool_use_id?: string;
+  /** Identifies the background agent an event comes from */
+  agent_id?: string;
   /** Tool arguments for tool and permission events */
   tool_input?: unknown;
   /** Error message for PostToolUseFailure */
@@ -67,6 +71,8 @@ export interface SessionState {
   lastError: string | null;
   model: string | null;
   pendingPermission: PendingPermission | null;
+  /** Further held requests from the same session, such as from parallel agents, oldest first. */
+  heldBehind: PendingPermission[];
   /** Epoch ms when the session started waiting on the user; null when it is not waiting. */
   waitingSince: number | null;
   /** True after a held permission timed out and the prompt was handed to the terminal. */

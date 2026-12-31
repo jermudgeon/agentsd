@@ -11,7 +11,7 @@ const STALE_MS = 60 * 1000;
 const STALE_PRUNE_STATES = new Set([State.IDLE, State.DISCONNECTED]);
 const PRUNE_INTERVAL_MS = 60 * 1000;
 
-function isSameCall(pending: PendingPermission, payload: HookPayload): boolean {
+export function isSameCall(pending: Pick<PendingPermission, "toolName" | "toolInput">, payload: Pick<HookPayload, "tool_name" | "tool_input">): boolean {
   return (
     pending.toolName !== undefined &&
     pending.toolName === payload.tool_name &&
@@ -123,6 +123,7 @@ export class SessionManager extends EventEmitter {
         lastError: null,
         model: payload.model ?? null,
         pendingPermission: null,
+        heldBehind: [],
         permissionInTerminal: false,
         waitingSince: null,
         pid: null,
@@ -147,32 +148,28 @@ export class SessionManager extends EventEmitter {
 
     // The tool call we are holding a request for has finished, so it was answered elsewhere
     // (the terminal prompt or Claude Code's own checker): drop the request instead of showing it.
-    if (
-      session.pendingPermission &&
-      (event === "PostToolUse" || event === "PostToolUseFailure") &&
-      isSameCall(session.pendingPermission, payload)
-    ) {
-      this.dropHeldPermission(session);
+    if (event === "PostToolUse" || event === "PostToolUseFailure") {
+      const finished = this.heldRequests(session).find((p) => isSameCall(p, payload));
+      if (finished) this.takeHeld(session, finished, {});
     }
 
     // Apply state transition
     const prevState = session.state;
     let nextState = transition(session.state, event);
 
-    // Guard: suppress transitions away from AWAITING_PERMISSION when a plugin-held
-    // permission is pending. Parallel tool events (PreToolUse, PostToolUse, etc.)
-    // must not kick the session out of AWAITING_PERMISSION and auto-deny.
+    // Guard: while a request is held, only answering it or the session's end may end the wait.
+    // Other events come from parallel work, including the main turn stopping while a
+    // background agent's request is still open.
     const leavingWait =
       prevState === State.AWAITING_PERMISSION &&
       nextState !== null &&
       nextState !== State.AWAITING_PERMISSION &&
       event !== "PermissionRequest" &&
-      event !== "Stop" &&
       event !== "SessionEnd";
     if (leavingWait && session.pendingPermission) nextState = null;
     // While the prompt is open in the terminal, only an event that shows it was answered
     // there may end the wait; a parallel PreToolUse must not.
-    if (leavingWait && session.permissionInTerminal && !TERMINAL_ANSWERED.has(event)) nextState = null;
+    if (leavingWait && session.permissionInTerminal && event !== "Stop" && !TERMINAL_ANSWERED.has(event)) nextState = null;
 
     if (nextState !== null) {
       // Clear error indicator when leaving IDLE
@@ -185,13 +182,6 @@ export class SessionManager extends EventEmitter {
     this.syncWaiting(session);
 
     streamDeck.logger.info(`Event: ${event} session=${id} prev=${prevState} next=${session.state} hasPending=${!!session.pendingPermission} pid=${session.pid}`);
-
-    // If we left AWAITING_PERMISSION via a non-resolution path (e.g. user approved
-    // in terminal), clean up the stale pending permission and its timeout.
-    if (prevState === State.AWAITING_PERMISSION && session.state !== State.AWAITING_PERMISSION && session.pendingPermission) {
-      streamDeck.logger.info(`Clearing stale pending permission for session=${id} (transitioned away via ${event})`);
-      this.clearPendingPermission(session);
-    }
 
     // Auto-foreground sessions needing user attention
     if (event === "Elicitation") {
@@ -271,10 +261,10 @@ export class SessionManager extends EventEmitter {
 
   setPendingPermission(sessionId: string, pending: PendingPermission): void {
     const session = this.sessions.get(sessionId);
-    if (!session) return;
-    this.clearPendingPermission(session);
+    if (!session) return this.send(pending, {});
     session.permissionInTerminal = false;
-    session.pendingPermission = pending;
+    if (session.pendingPermission) session.heldBehind.push(pending);
+    else session.pendingPermission = pending;
     if (!this.permissionQueue.includes(sessionId)) {
       this.permissionQueue.push(sessionId);
     }
@@ -285,31 +275,33 @@ export class SessionManager extends EventEmitter {
     this.emit("sessionUpdated", session, "PermissionRequest");
   }
 
-  /**
-   * Clear pending permission state without writing the HTTP response.
-   * Used by the timeout handler in HookServer (which writes its own response).
-   */
+  /** Hand a session's oldest held request to the terminal, which keeps showing the prompt. */
   clearPendingPermissionById(sessionId: string): void {
     const session = this.sessions.get(sessionId);
-    if (!session?.pendingPermission) return;
-    clearTimeout(session.pendingPermission.timer);
-    session.pendingPermission = null;
-    // The server answered with no decision, so Claude Code shows its own prompt: the
-    // session keeps waiting until an event shows it was answered there.
-    session.permissionInTerminal = true;
-    this.removeFromPermissionQueue(sessionId);
+    if (session?.pendingPermission) this.handToTerminal(sessionId, session.pendingPermission);
+  }
+
+  /** Stop holding a request without a decision: the session waits until an event shows it was answered. */
+  handToTerminal(sessionId: string, pending: PendingPermission): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || !this.heldRequests(session).includes(pending)) return;
+    this.takeHeld(session, pending, {}, State.AWAITING_PERMISSION);
+    session.permissionInTerminal = !session.pendingPermission;
     this.emit("sessionUpdated", session, "PermissionRequest");
     this.advancePermissionQueue();
   }
 
-  /** Every session waiting on the user (held request, prompt in the terminal, or question), oldest first. */
+  /**
+   * Every session waiting on the user. Requests the deck can answer come first, then prompts and
+   * questions only the terminal can answer; each group oldest first.
+   */
   get attentionQueue(): SessionState[] {
     return [...this.sessions.values()]
       .filter((s) => s.waitingSince !== null)
-      .sort((a, b) => a.waitingSince! - b.waitingSince!);
+      .sort((a, b) => Number(!a.pendingPermission) - Number(!b.pendingPermission) || a.waitingSince! - b.waitingSince!);
   }
 
-  /** The session the deck describes: the oldest waiting one, else the active session. */
+  /** The session the deck describes: the first waiting one, else the active session. */
   get foregroundSession(): SessionState | undefined {
     return this.attentionQueue[0] ?? this.activeSession;
   }
@@ -320,24 +312,42 @@ export class SessionManager extends EventEmitter {
     return head?.pendingPermission ? head : undefined;
   }
 
-  /** Release a held request without a decision; the call was already answered elsewhere. */
-  private dropHeldPermission(session: SessionState): void {
-    const pending = session.pendingPermission;
-    if (!pending) return;
-    streamDeck.logger.info(`Dropping held request for session=${session.id}: its ${pending.toolName} call finished elsewhere`);
-    clearTimeout(pending.timer);
-    try {
-      if (!pending.res.writableEnded) {
-        pending.res.writeHead(200, { "Content-Type": "application/json" });
-        pending.res.end("{}");
-      }
-    } catch {
-      // The hook connection is already gone.
+  private heldRequests(session: SessionState): PendingPermission[] {
+    return session.pendingPermission ? [session.pendingPermission, ...session.heldBehind] : [];
+  }
+
+  /** Release a held request that was settled outside the deck. Does nothing if it is no longer held. */
+  releaseHeld(sessionId: string, pending: PendingPermission): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || !this.heldRequests(session).includes(pending)) return;
+    streamDeck.logger.info(`Releasing held request for session=${sessionId}: its ${pending.toolName} call was settled outside the deck`);
+    this.settle(session, pending, {});
+  }
+
+  /** Send a held request's answer and move the session on to its next one, if any. */
+  private takeHeld(session: SessionState, pending: PendingPermission, body: object, stateAfterLast = State.PROCESSING): void {
+    this.send(pending, body);
+    if (session.pendingPermission === pending) session.pendingPermission = session.heldBehind.shift() ?? null;
+    else session.heldBehind = session.heldBehind.filter((p) => p !== pending);
+    if (!session.pendingPermission) {
+      session.state = stateAfterLast;
+      this.removeFromPermissionQueue(session.id);
     }
-    session.pendingPermission = null;
-    session.state = State.PROCESSING;
-    this.removeFromPermissionQueue(session.id);
     this.syncWaiting(session);
+  }
+
+  private settle(session: SessionState, pending: PendingPermission, body: object): void {
+    this.takeHeld(session, pending, body);
+    this.emit("sessionUpdated", session, "PermissionRequest");
+    this.advancePermissionQueue();
+  }
+
+  /** Answer the hook. An empty body is no decision: the prompt stays open in the terminal. */
+  private send({ res, timer }: PendingPermission, body: object): void {
+    clearTimeout(timer);
+    if (res.writableEnded || res.destroyed) return;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
   }
 
   private syncWaiting(session: SessionState): void {
@@ -361,34 +371,21 @@ export class SessionManager extends EventEmitter {
     const session = this.sessions.get(sessionId);
     if (!session?.pendingPermission) return false;
 
-    const { res, timer, toolName } = session.pendingPermission;
-    clearTimeout(timer);
-
-    if (!res.writableEnded) {
-      const body = {
-        hookSpecificOutput: {
-          hookEventName: "PermissionRequest",
-          decision: {
+    const pending = session.pendingPermission;
+    this.settle(session, pending, {
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision: {
+          behavior: "allow",
+          updatedPermissions: [{
+            type: "addRules",
+            rules: [{ toolName: pending.toolName ?? "*", ruleContent: "*" }],
             behavior: "allow",
-            updatedPermissions: [{
-              type: "addRules",
-              rules: [{ toolName: toolName ?? "*", ruleContent: "*" }],
-              behavior: "allow",
-              destination: "session",
-            }],
-          },
+            destination: "session",
+          }],
         },
-      };
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(body));
-    }
-
-    session.pendingPermission = null;
-    session.state = State.PROCESSING;
-    this.syncWaiting(session);
-    this.removeFromPermissionQueue(sessionId);
-    this.emit("sessionUpdated", session, "PermissionRequest");
-    this.advancePermissionQueue();
+      },
+    });
     return true;
   }
 
@@ -396,42 +393,19 @@ export class SessionManager extends EventEmitter {
     const session = this.sessions.get(sessionId);
     if (!session?.pendingPermission) return false;
 
-    const { res, timer } = session.pendingPermission;
-    clearTimeout(timer);
-
-    if (!res.writableEnded) {
-      const body = allow
-        ? { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }
-        : { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: reason ?? "Denied via Stream Deck" } } };
-
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(body));
-    }
-
-    session.pendingPermission = null;
-    // Agent continues processing after permission resolution
-    session.state = State.PROCESSING;
-    this.syncWaiting(session);
-    this.removeFromPermissionQueue(sessionId);
-    this.emit("sessionUpdated", session, "PermissionRequest");
-    this.advancePermissionQueue();
+    const decision = allow
+      ? { behavior: "allow" }
+      : { behavior: "deny", message: reason ?? "Denied via Stream Deck" };
+    this.settle(session, session.pendingPermission, { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
     return true;
   }
 
+  /** Let go of everything a session holds without a decision. */
   private clearPendingPermission(session: SessionState): void {
-    if (!session.pendingPermission) return;
-    this.removeFromPermissionQueue(session.id);
-    clearTimeout(session.pendingPermission.timer);
-    try {
-      if (!session.pendingPermission.res.writableEnded) {
-        const body = { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "Session ended" } } };
-        session.pendingPermission.res.writeHead(200, { "Content-Type": "application/json" });
-        session.pendingPermission.res.end(JSON.stringify(body));
-      }
-    } catch (err) {
-      streamDeck.logger.warn(`Failed to write deny response for session=${session.id}: ${err}`);
-    }
+    for (const pending of this.heldRequests(session)) this.send(pending, {});
     session.pendingPermission = null;
+    session.heldBehind = [];
+    this.removeFromPermissionQueue(session.id);
   }
 
   private removeFromPermissionQueue(sessionId: string): void {
