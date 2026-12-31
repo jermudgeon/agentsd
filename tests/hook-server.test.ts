@@ -1,6 +1,6 @@
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HookServer, type HookServerOptions } from "../src/hook-server";
 import { SessionManager } from "../src/session-manager";
@@ -165,30 +165,48 @@ describe("HookServer: a held request answered in the terminal", () => {
     await vi.waitFor(() => expect(manager.attentionQueue).toEqual([]));
   });
 
-  it("is released when the transcript shows the call started (answered Yes)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "agentsd-transcript-"));
-    try {
-      const transcript = join(dir, "t.jsonl");
-      const started = (command: string) => `${JSON.stringify({ type: "call-started", name: "Bash", input: { command } })}\n`;
-      await writeFile(transcript, started(input.command)); // an earlier run of the same command
+  describe("when the transcript records what became of the call", () => {
+    const id = "toolu_this";
+    const started = (toolUseId: string) => ({ type: "call-started", toolUseId, name: "Bash", input });
+    const result = (toolUseId: string) => ({
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content: "denied" }] },
+    });
+    const asked = { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input }] } };
+    let dir: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), "agentsd-transcript-"));
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    it.each([
+      ["the call started: answered Yes", started, undefined],
+      ["the call has a result: Claude Code blocked it when its own countdown ran out", result, undefined],
+      ["the call has a result in a background agent's transcript", result, "abc123"],
+    ])("is released when %s", async (_name, record, agentId) => {
+      const main = join(dir, "s.jsonl");
+      const file = agentId ? join(dir, "s", "subagents", `agent-${agentId}.jsonl`) : main;
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(main, "");
+      await writeFile(file, "");
       await startServer();
-      const pending = fetch(`${baseUrl}/hooks/PermissionRequest`, {
-        method: "POST",
-        body: JSON.stringify({ session_id: SESSION_A, tool_name: "Bash", tool_input: input, transcript_path: transcript }),
-      });
+      const call = { session_id: SESSION_A, tool_name: "Bash", tool_input: input, transcript_path: main };
+      const post = (event: string, body: object) => fetch(`${baseUrl}/hooks/${event}`, { method: "POST", body: JSON.stringify(body) });
+      await post("PreToolUse", { ...call, tool_use_id: id, agent_id: agentId });
+      const pending = post("PermissionRequest", call);
       await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
-      await appendFile(transcript, started("another command"));
+
+      const others = [asked, started("toolu_other"), result("toolu_other")];
+      await appendFile(file, others.map((r) => `${JSON.stringify(r)}\n`).join(""));
       await new Promise((r) => setTimeout(r, 200));
       expect(manager.waitingSession?.id).toBe(SESSION_A);
 
-      const line = started(input.command);
-      await appendFile(transcript, line.slice(0, 20));
-      await appendFile(transcript, line.slice(20));
+      const line = `${JSON.stringify(record(id))}\n`;
+      await appendFile(file, line.slice(0, 20));
+      await appendFile(file, line.slice(20));
       expect(await (await pending).json()).toEqual({});
       expect(manager.attentionQueue).toEqual([]);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    });
   });
 });
 

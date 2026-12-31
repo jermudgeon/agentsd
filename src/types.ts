@@ -35,6 +35,10 @@ export interface HookPayload {
   permission_mode?: string;
   /** Tool name for PreToolUse/PostToolUse events */
   tool_name?: string;
+  /** Identifies the tool call (absent on PermissionRequest) */
+  tool_use_id?: string;
+  /** Identifies the background agent an event comes from */
+  agent_id?: string;
   /** Tool arguments for tool and permission events */
   tool_input?: unknown;
   /** Error message for PostToolUseFailure */

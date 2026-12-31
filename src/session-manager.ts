@@ -316,11 +316,11 @@ export class SessionManager extends EventEmitter {
     return session.pendingPermission ? [session.pendingPermission, ...session.heldBehind] : [];
   }
 
-  /** Release a held request that was answered in the terminal. Does nothing if it is no longer held. */
+  /** Release a held request that was settled outside the deck. Does nothing if it is no longer held. */
   releaseHeld(sessionId: string, pending: PendingPermission): void {
     const session = this.sessions.get(sessionId);
     if (!session || !this.heldRequests(session).includes(pending)) return;
-    streamDeck.logger.info(`Releasing held request for session=${sessionId}: its ${pending.toolName} call was answered in the terminal`);
+    streamDeck.logger.info(`Releasing held request for session=${sessionId}: its ${pending.toolName} call was settled outside the deck`);
     this.settle(session, pending, {});
   }
 

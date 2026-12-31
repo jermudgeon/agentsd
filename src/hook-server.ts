@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { join } from "node:path";
 import streamDeck from "@elgato/streamdeck";
 import { isSameCall, type SessionManager } from "./session-manager";
 import type { HookEventName, HookPayload, PendingPermission } from "./types";
-import { watchCallStarted } from "./util/call-started";
+import { watchCallOutcome } from "./util/call-outcome";
 import { callerPid } from "./util/caller-pid";
 
 const VALID_EVENTS = new Set<HookEventName>([
@@ -22,6 +23,14 @@ const VALID_EVENTS = new Set<HookEventName>([
 const PERMISSION_TIMEOUT_MS = (12 * 60 - 1) * 60 * 1000;
 /** Maximum request body size (1 MB). */
 const MAX_BODY_BYTES = 1_024 * 1_024;
+/** Recent tool calls remembered per session, to find the call a PermissionRequest is about. */
+const RECENT_CALLS = 20;
+
+/** The transcript that records a call: the session's own, or its background agent's. */
+function transcriptOf(call: HookPayload): string | undefined {
+  if (!call.transcript_path || !call.agent_id) return call.transcript_path;
+  return join(call.transcript_path.replace(/\.jsonl$/, ""), "subagents", `agent-${call.agent_id}.jsonl`);
+}
 
 export interface HookServerOptions {
   /** Expose GET /debug/sessions returning serialized session state. Defaults to env AGENTSD_DEBUG="1". */
@@ -40,6 +49,8 @@ export class HookServer {
   private readonly callerPid: (remotePort: number) => Promise<number | null>;
   /** Sessions with a PID lookup in flight; a session never has more than one. */
   private readonly pidLookups = new Set<string>();
+  /** Each session's latest PreToolUse payloads, newest first. */
+  private readonly recentCalls = new Map<string, HookPayload[]>();
 
   constructor(
     private readonly sessionManager: SessionManager,
@@ -154,14 +165,13 @@ export class HookServer {
           this.sessionManager.handToTerminal(id, pending);
         }, this.permissionTimeoutMs),
       };
-      // Answering in the terminal ends the request in one of two ways: on No Claude Code closes the
-      // connection, on Yes it leaves it open and records in the transcript that the call started.
+      // A request can end without the deck. On No in the terminal, Claude Code closes the connection.
+      // On Yes, or when its own countdown runs out, it leaves the connection open and only the
+      // transcript shows it. PermissionRequest has no call id, so take it from the call's PreToolUse.
       const release = (): void => this.sessionManager.releaseHeld(id, pending);
-      const stopWatching = payload.transcript_path
-        ? watchCallStarted(payload.transcript_path, (name, input) => {
-            if (isSameCall(pending, { tool_name: name, tool_input: input })) release();
-          })
-        : undefined;
+      const call = this.recentCalls.get(id)?.find((c) => isSameCall(pending, c));
+      const transcript = call && transcriptOf(call);
+      const stopWatching = call?.tool_use_id && transcript ? watchCallOutcome(transcript, call.tool_use_id, release) : undefined;
       res.once("close", () => {
         stopWatching?.();
         release();
@@ -170,6 +180,12 @@ export class HookServer {
       this.sessionManager.setPendingPermission(id, pending);
       this.resolveCallerPid(req, payload.session_id);
       return;
+    }
+
+    if (validEvent === "PreToolUse") {
+      this.recentCalls.set(payload.session_id, [payload, ...(this.recentCalls.get(payload.session_id) ?? [])].slice(0, RECENT_CALLS));
+    } else if (validEvent === "SessionEnd") {
+      this.recentCalls.delete(payload.session_id);
     }
 
     // All other events: process and respond immediately
