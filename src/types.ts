@@ -67,6 +67,8 @@ export interface SessionState {
   lastError: string | null;
   model: string | null;
   pendingPermission: PendingPermission | null;
+  /** Further held requests from the same session, such as from parallel agents, oldest first. */
+  heldBehind: PendingPermission[];
   /** Epoch ms when the session started waiting on the user; null when it is not waiting. */
   waitingSince: number | null;
   /** True after a held permission timed out and the prompt was handed to the terminal. */

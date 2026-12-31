@@ -262,6 +262,55 @@ describe("SessionManager permission queue", () => {
     });
   });
 
+  describe("requests only the user may answer", () => {
+    const answer = (p: PendingPermission) => (p.res.end as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+
+    function hold(...inputs: string[]) {
+      m = new SessionManager();
+      m.handleEvent("SessionStart", { session_id: SESSION_A });
+      return inputs.map((input) => {
+        m.handleEvent("PermissionRequest", { session_id: SESSION_A });
+        const pend = makePendingPermission("Bash", input);
+        m.setPendingPermission(SESSION_A, pend);
+        return pend;
+      });
+    }
+
+    it("a background agent's request stays held when the main turn stops", () => {
+      const [pend] = hold("one");
+      m.handleEvent("Stop", { session_id: SESSION_A });
+      expect(answer(pend)).toBeUndefined();
+      expect(m.waitingSession?.id).toBe(SESSION_A);
+    });
+
+    it("a second request from the same session waits behind the first", () => {
+      const [first, second] = hold("one", "two");
+      expect(answer(first)).toBeUndefined();
+      m.resolveOldest(true);
+      expect(answer(first)).toContain("allow");
+      expect(answer(second)).toBeUndefined();
+      expect(m.activeSession?.state).toBe(State.AWAITING_PERMISSION);
+      m.resolveOldest(false);
+      expect(answer(second)).toContain("deny");
+      expect(m.activeSession?.state).toBe(State.PROCESSING);
+    });
+
+    it("releasing one of two leaves the other held, in either order", () => {
+      const [first, second] = hold("one", "two");
+      m.releaseHeld(SESSION_A, second);
+      expect(m.activeSession?.pendingPermission).toBe(first);
+      m.releaseHeld(SESSION_A, first);
+      expect(m.attentionQueue).toEqual([]);
+    });
+
+    it("stopping the plugin hands requests to the terminal instead of denying them", () => {
+      const [first, second] = hold("one", "two");
+      m.stop();
+      expect(answer(first)).toBe("{}");
+      expect(answer(second)).toBe("{}");
+    });
+  });
+
   describe("attention queue", () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
     afterEach(() => vi.useRealTimers());
@@ -283,9 +332,9 @@ describe("SessionManager permission queue", () => {
       return m;
     }
 
-    it("orders every waiting session by when it began waiting, whatever it is waiting for", () => {
+    it("puts requests the deck can answer first, each group oldest first", () => {
       threeAsking();
-      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_A, SESSION_B, SESSION_C]);
+      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_A, SESSION_C, SESSION_B]);
       expect(m.foregroundSession?.id).toBe(SESSION_A);
     });
 
@@ -296,31 +345,25 @@ describe("SessionManager permission queue", () => {
       expect(m.foregroundSession?.id).toBe(SESSION_A);
     });
 
-    it("a prompt handed to the terminal keeps its place at the head", () => {
+    it("a prompt handed to the terminal does not keep the deck from answering another session", () => {
       threeAsking();
       m.clearPendingPermissionById(SESSION_A);
-      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_A, SESSION_B, SESSION_C]);
-    });
-
-    it("the deck answers nothing while the oldest question is waiting in the terminal", () => {
-      threeAsking();
-      m.clearPendingPermissionById(SESSION_A);
-      expect(m.waitingSession).toBeUndefined();
-      expect(m.resolveOldest(true)).toBeNull();
+      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_C, SESSION_A, SESSION_B]);
+      expect(m.resolveOldest(true)).toBe(SESSION_C);
     });
 
     it("answering the head moves the next question to the front", () => {
       threeAsking();
       expect(m.resolveOldest(true)).toBe(SESSION_A);
-      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_B, SESSION_C]);
-      expect(m.waitingSession).toBeUndefined();
+      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_C, SESSION_B]);
+      expect(m.waitingSession?.id).toBe(SESSION_C);
     });
 
     it("a session leaves the queue once its terminal prompt is answered", () => {
       threeAsking();
       m.clearPendingPermissionById(SESSION_A);
       m.handleEvent("PostToolUse", { session_id: SESSION_A });
-      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_B, SESSION_C]);
+      expect(m.attentionQueue.map((s) => s.id)).toEqual([SESSION_C, SESSION_B]);
     });
 
     it("a question leaves the queue when its result arrives", () => {

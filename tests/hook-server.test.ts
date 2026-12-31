@@ -1,3 +1,6 @@
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HookServer, type HookServerOptions } from "../src/hook-server";
 import { SessionManager } from "../src/session-manager";
@@ -142,6 +145,50 @@ describe("HookServer PermissionRequest hold-open", () => {
     expect(manager.getSnapshot()[0].hasPendingPermission).toBe(false);
     expect(manager.activeSession?.state).toBe(State.AWAITING_PERMISSION);
     expect(manager.activeSession?.permissionInTerminal).toBe(true);
+  });
+});
+
+describe("HookServer: a held request answered in the terminal", () => {
+  const input = { command: "sleep 900" };
+
+  it("is released at once when Claude Code closes the connection (answered No)", async () => {
+    await startServer();
+    const controller = new AbortController();
+    const pending = fetch(`${baseUrl}/hooks/PermissionRequest`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: SESSION_A, tool_name: "Bash", tool_input: input }),
+      signal: controller.signal,
+    }).catch(() => null);
+    await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+    controller.abort();
+    await pending;
+    await vi.waitFor(() => expect(manager.attentionQueue).toEqual([]));
+  });
+
+  it("is released when the transcript shows the call started (answered Yes)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agentsd-transcript-"));
+    try {
+      const transcript = join(dir, "t.jsonl");
+      const started = (command: string) => `${JSON.stringify({ type: "call-started", name: "Bash", input: { command } })}\n`;
+      await writeFile(transcript, started(input.command)); // an earlier run of the same command
+      await startServer();
+      const pending = fetch(`${baseUrl}/hooks/PermissionRequest`, {
+        method: "POST",
+        body: JSON.stringify({ session_id: SESSION_A, tool_name: "Bash", tool_input: input, transcript_path: transcript }),
+      });
+      await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+      await appendFile(transcript, started("another command"));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(manager.waitingSession?.id).toBe(SESSION_A);
+
+      const line = started(input.command);
+      await appendFile(transcript, line.slice(0, 20));
+      await appendFile(transcript, line.slice(20));
+      expect(await (await pending).json()).toEqual({});
+      expect(manager.attentionQueue).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

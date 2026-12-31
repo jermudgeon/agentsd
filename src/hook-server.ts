@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import streamDeck from "@elgato/streamdeck";
-import type { SessionManager } from "./session-manager";
-import type { HookEventName, HookPayload } from "./types";
+import { isSameCall, type SessionManager } from "./session-manager";
+import type { HookEventName, HookPayload, PendingPermission } from "./types";
+import { watchCallStarted } from "./util/call-started";
 import { callerPid } from "./util/caller-pid";
 
 const VALID_EVENTS = new Set<HookEventName>([
@@ -14,17 +15,18 @@ const VALID_EVENTS = new Set<HookEventName>([
 ]);
 
 /**
- * Default time to hold a PermissionRequest response open before handing the prompt back to
- * the terminal. Shorter than the 120s hook timeout hooks:install sets, so the plugin answers first.
+ * Default time to hold a PermissionRequest response open before leaving the prompt to the terminal,
+ * which shows it all along. Shorter than the 12h hook timeout hooks:install sets, so the plugin
+ * lets go first.
  */
-const PERMISSION_TIMEOUT_MS = 100_000;
+const PERMISSION_TIMEOUT_MS = (12 * 60 - 1) * 60 * 1000;
 /** Maximum request body size (1 MB). */
 const MAX_BODY_BYTES = 1_024 * 1_024;
 
 export interface HookServerOptions {
   /** Expose GET /debug/sessions returning serialized session state. Defaults to env AGENTSD_DEBUG="1". */
   debugEnabled?: boolean;
-  /** PermissionRequest hold-open timeout in ms. Defaults to 100s. */
+  /** PermissionRequest hold-open timeout in ms. Defaults to just under 12h. */
   permissionTimeoutMs?: number;
   /** Finds the PID behind a hook request's remote port. Defaults to a bounded lsof lookup. */
   callerPid?: (remotePort: number) => Promise<number | null>;
@@ -141,24 +143,31 @@ export class HookServer {
     if (validEvent === "PermissionRequest") {
       streamDeck.logger.info(`PermissionRequest: holding response for session=${payload.session_id} tool=${payload.tool_name ?? "unknown"}`);
       this.sessionManager.handleEvent(validEvent, payload);
-      const timer = setTimeout(() => {
-        streamDeck.logger.info(`PermissionRequest: timed out for session=${payload.session_id}, handing the prompt to the terminal`);
-        // No decision: Claude Code shows its own prompt instead of the deck denying on the user's behalf.
-        if (!res.writableEnded) {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end("{}");
-        }
-        // Clear pending state without trying to write the response again
-        this.sessionManager.clearPendingPermissionById(payload.session_id);
-      }, this.permissionTimeoutMs);
-
-      this.sessionManager.setPendingPermission(payload.session_id, {
+      const id = payload.session_id;
+      const pending: PendingPermission = {
         req,
         res,
         toolName: payload.tool_name,
         toolInput: payload.tool_input,
-        timer,
+        timer: setTimeout(() => {
+          streamDeck.logger.info(`PermissionRequest: timed out for session=${id}, handing the prompt to the terminal`);
+          this.sessionManager.handToTerminal(id, pending);
+        }, this.permissionTimeoutMs),
+      };
+      // Answering in the terminal ends the request in one of two ways: on No Claude Code closes the
+      // connection, on Yes it leaves it open and records in the transcript that the call started.
+      const release = (): void => this.sessionManager.releaseHeld(id, pending);
+      const stopWatching = payload.transcript_path
+        ? watchCallStarted(payload.transcript_path, (name, input) => {
+            if (isSameCall(pending, { tool_name: name, tool_input: input })) release();
+          })
+        : undefined;
+      res.once("close", () => {
+        stopWatching?.();
+        release();
       });
+
+      this.sessionManager.setPendingPermission(id, pending);
       this.resolveCallerPid(req, payload.session_id);
       return;
     }
