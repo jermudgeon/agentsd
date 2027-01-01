@@ -88,6 +88,7 @@ npm run debug:hooks  # interactive hook event probe
 - **Auto-foreground**: Permission requests and elicitations automatically bring their session to the active slot.
 - **Permission queue**: Multiple sessions can have pending permissions simultaneously. They're foregrounded in arrival order; resolving one auto-advances to the next. A prompt only the terminal can answer never blocks one the deck can.
 - **Permission timeout**: 12 hours, then the prompt stays in the terminal only. The deck never denies on its own.
+- **Agents**: Prompts from foreground agents can be answered on the deck. A background agent's prompt is left to the terminal, because Claude Code does not show it there while the deck holds it; the deck shows the session as waiting in the terminal.
 - **Settled elsewhere**: The deck lets go of the request when you answer in the terminal, or when Claude Code blocks it because its own countdown ran out. Exception: after a Yes to a background agent or to a read-only command, it lets go when the command finishes.
 - **Stale pruning**: Idle or disconnected sessions with no activity for 60s are automatically removed.
 - **Auto-create sessions**: If a hook event arrives for an unknown session (e.g., plugin restarted mid-session), the session is created as IDLE.

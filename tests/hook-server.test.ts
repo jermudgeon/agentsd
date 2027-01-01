@@ -210,6 +210,90 @@ describe("HookServer: a held request answered in the terminal", () => {
   });
 });
 
+describe("HookServer: permission prompts from agents", () => {
+  const AGENT = "abc123";
+  const id = "toolu_agent";
+  const input = { command: "sleep 900" };
+  const result = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } };
+  let dir: string;
+  let transcript: string;
+  const post = (event: string, body: object = {}) =>
+    fetch(`${baseUrl}/hooks/${event}`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: SESSION_A, transcript_path: join(dir, "s.jsonl"), ...body }),
+    });
+  const call = { tool_name: "Bash", tool_input: input, agent_id: AGENT };
+
+  async function agentAsks(meta: string | null) {
+    transcript = join(dir, "s", "subagents", `agent-${AGENT}.jsonl`);
+    await mkdir(dirname(transcript), { recursive: true });
+    await writeFile(transcript, "");
+    if (meta !== null) await writeFile(join(dirname(transcript), `agent-${AGENT}.meta.json`), meta);
+    await startServer();
+    await post("PreToolUse", { ...call, tool_use_id: id });
+    return post("PermissionRequest", call);
+  }
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "agentsd-agent-"));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  const background = JSON.stringify({ requestShape: "background" });
+
+  it("leaves a background agent's prompt to the terminal at once, and the deck cannot answer it", async () => {
+    const res = await agentAsks(background);
+    expect(await res.json()).toEqual({});
+    expect(manager.activeSession?.state).toBe(State.AWAITING_PERMISSION);
+    expect(manager.activeSession?.permissionInTerminal).toBe(true);
+    expect(manager.waitingSession).toBeUndefined();
+    expect(manager.resolveOldest(true)).toBeNull();
+  });
+
+  it("keeps showing a background agent's prompt through other work, until its own call settles", async () => {
+    await agentAsks(background);
+    await post("PostToolUse", { tool_name: "Read", tool_input: {} });
+    await post("UserPromptSubmit");
+    await post("Stop");
+    expect(manager.activeSession?.permissionInTerminal).toBe(true);
+    await vi.waitFor(async () => {
+      await appendFile(transcript, `${JSON.stringify(result)}\n`);
+      expect(manager.attentionQueue).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["its call finishes", "PostToolUse", call],
+    ["the agent stops", "SubagentStop", { agent_id: AGENT }],
+  ])("stops showing a background agent's prompt when %s", async (_name, event, body) => {
+    await agentAsks(background);
+    await post(event, body);
+    expect(manager.attentionQueue).toEqual([]);
+    expect(manager.activeSession?.permissionInTerminal).toBe(false);
+  });
+
+  it("goes back to showing a background agent's prompt after the deck answers another one", async () => {
+    await agentAsks(background);
+    const held = post("PermissionRequest", { tool_name: "Write", tool_input: {} });
+    await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+    manager.resolveOldest(true);
+    expect((await (await held).json()).hookSpecificOutput.decision.behavior).toBe("allow");
+    expect(manager.activeSession?.state).toBe(State.AWAITING_PERMISSION);
+    expect(manager.activeSession?.permissionInTerminal).toBe(true);
+  });
+
+  it.each([
+    ["a foreground agent", JSON.stringify({ requestShape: "foreground" })],
+    ["an agent of unknown kind", null],
+    ["an agent with unreadable metadata", "{"],
+  ])("holds the prompt of %s for the deck", async (_name, meta) => {
+    const pending = agentAsks(meta);
+    await vi.waitFor(() => expect(manager?.waitingSession?.id).toBe(SESSION_A));
+    manager.resolveOldest(true);
+    expect((await (await pending).json()).hookSpecificOutput.decision.behavior).toBe("allow");
+  });
+});
+
 describe("HookServer lifecycle", () => {
   it("listeningPort returns the OS-assigned port when started with port 0", async () => {
     await startServer();

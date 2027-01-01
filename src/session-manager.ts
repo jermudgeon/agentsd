@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import streamDeck from "@elgato/streamdeck";
 import { transition } from "./state-machine";
-import type { HookEventName, HookPayload, PendingPermission, SessionSnapshot, SessionState } from "./types";
+import type { HookEventName, HookPayload, PendingPermission, SessionSnapshot, SessionState, TerminalPrompt } from "./types";
 import { State } from "./types";
 import { extractModel } from "./util/transcript";
 import { configDirFromTranscript } from "./usage/accounts";
@@ -124,6 +124,7 @@ export class SessionManager extends EventEmitter {
         model: payload.model ?? null,
         pendingPermission: null,
         heldBehind: [],
+        terminalPrompts: [],
         permissionInTerminal: false,
         waitingSince: null,
         pid: null,
@@ -151,6 +152,9 @@ export class SessionManager extends EventEmitter {
     if (event === "PostToolUse" || event === "PostToolUseFailure") {
       const finished = this.heldRequests(session).find((p) => isSameCall(p, payload));
       if (finished) this.takeHeld(session, finished, {});
+      else this.closeTerminalPrompts(session, (p) => isSameCall(p, payload));
+    } else if (event === "SubagentStop") {
+      this.closeTerminalPrompts(session, (p) => p.agentId === payload.agent_id);
     }
 
     // Apply state transition
@@ -166,7 +170,7 @@ export class SessionManager extends EventEmitter {
       nextState !== State.AWAITING_PERMISSION &&
       event !== "PermissionRequest" &&
       event !== "SessionEnd";
-    if (leavingWait && session.pendingPermission) nextState = null;
+    if (leavingWait && (session.pendingPermission || session.terminalPrompts.length > 0)) nextState = null;
     // While the prompt is open in the terminal, only an event that shows it was answered
     // there may end the wait; a parallel PreToolUse must not.
     if (leavingWait && session.permissionInTerminal && event !== "Stop" && !TERMINAL_ANSWERED.has(event)) nextState = null;
@@ -291,6 +295,34 @@ export class SessionManager extends EventEmitter {
     this.advancePermissionQueue();
   }
 
+  /** Show a background agent's prompt as waiting in the terminal until its call settles or the agent stops. */
+  addTerminalPrompt(sessionId: string, prompt: TerminalPrompt): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.terminalPrompts.push(prompt);
+    session.permissionInTerminal = !session.pendingPermission;
+    this.emit("sessionUpdated", session, "PermissionRequest");
+  }
+
+  /** Stop showing a background agent's prompt. Does nothing if it is no longer shown. */
+  closeTerminalPrompt(sessionId: string, prompt: TerminalPrompt): void {
+    const session = this.sessions.get(sessionId);
+    if (!session?.terminalPrompts.includes(prompt)) return;
+    this.closeTerminalPrompts(session, (p) => p === prompt);
+    this.emit("sessionUpdated", session, "PermissionRequest");
+  }
+
+  private closeTerminalPrompts(session: SessionState, matches: (prompt: TerminalPrompt) => boolean): void {
+    const closed = session.terminalPrompts.filter(matches);
+    if (closed.length === 0) return;
+    session.terminalPrompts = session.terminalPrompts.filter((p) => !closed.includes(p));
+    for (const prompt of closed) prompt.onClosed?.();
+    if (session.terminalPrompts.length > 0 || session.pendingPermission) return;
+    if (session.state === State.AWAITING_PERMISSION) session.state = State.PROCESSING;
+    session.permissionInTerminal = false;
+    this.syncWaiting(session);
+  }
+
   /**
    * Every session waiting on the user. Requests the deck can answer come first, then prompts and
    * questions only the terminal can answer; each group oldest first.
@@ -330,7 +362,8 @@ export class SessionManager extends EventEmitter {
     if (session.pendingPermission === pending) session.pendingPermission = session.heldBehind.shift() ?? null;
     else session.heldBehind = session.heldBehind.filter((p) => p !== pending);
     if (!session.pendingPermission) {
-      session.state = stateAfterLast;
+      session.permissionInTerminal = session.terminalPrompts.length > 0;
+      session.state = session.permissionInTerminal ? State.AWAITING_PERMISSION : stateAfterLast;
       this.removeFromPermissionQueue(session.id);
     }
     this.syncWaiting(session);
@@ -405,6 +438,7 @@ export class SessionManager extends EventEmitter {
     for (const pending of this.heldRequests(session)) this.send(pending, {});
     session.pendingPermission = null;
     session.heldBehind = [];
+    this.closeTerminalPrompts(session, () => true);
     this.removeFromPermissionQueue(session.id);
   }
 
