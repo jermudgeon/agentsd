@@ -2,6 +2,7 @@ import streamDeck from "@elgato/streamdeck";
 import { homedir } from "node:os";
 
 import { HookServer } from "./hook-server";
+import { playOnNotification } from "./notification-sound";
 import { SessionManager } from "./session-manager";
 import { setManager } from "./actions/base";
 
@@ -30,6 +31,7 @@ process.on("unhandledRejection", (err) => {
 
 const sessionManager = new SessionManager();
 const hookServer = new HookServer(sessionManager);
+playOnNotification(sessionManager);
 
 const usagePoller = new UsagePoller({
   home: homedir(),
