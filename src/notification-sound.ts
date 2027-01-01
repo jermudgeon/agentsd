@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import streamDeck from "@elgato/streamdeck";
 import type { SessionManager } from "./session-manager";
-import type { HookEventName, SessionState, State } from "./types";
+import type { HookEventName, HookPayload, SessionState, State } from "./types";
 
 const SOUND = "/System/Library/Sounds/Glass.aiff";
 
@@ -14,17 +14,18 @@ function playSound(): () => void {
 
 /**
  * Play a sound when Claude Code notifies that a session wants attention, and stop it once the session
- * moves on. afplay can take seconds to become audible, so without the stop it can sound after the
- * user has already answered.
+ * moves on. A session that is only idle stays silent. afplay can take seconds to become audible, so
+ * without the stop it can sound after the user has already answered.
  */
 export function playOnNotification(manager: SessionManager, play: () => () => void = playSound): void {
   const playing = new Map<string, { state: State; stop: () => void }>();
-  manager.on("sessionUpdated", (session: SessionState, event: HookEventName) => {
+  manager.on("sessionUpdated", (session: SessionState, event: HookEventName, payload?: HookPayload) => {
+    const wantsSound = event === "Notification" && payload?.notification_type !== "idle_prompt";
     const current = playing.get(session.id);
-    if (current && (event === "Notification" || session.state !== current.state)) {
+    if (current && (wantsSound || session.state !== current.state)) {
       current.stop();
       playing.delete(session.id);
     }
-    if (event === "Notification") playing.set(session.id, { state: session.state, stop: play() });
+    if (wantsSound) playing.set(session.id, { state: session.state, stop: play() });
   });
 }
