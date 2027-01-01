@@ -43,6 +43,18 @@ describe("playOnNotification", () => {
     expect(play).toHaveBeenCalledTimes(1);
   });
 
+  it("stays silent when a session is only idle", () => {
+    send("SessionStart");
+    manager.handleEvent("Notification", { session_id: A, notification_type: "idle_prompt" });
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it("plays for a permission prompt", () => {
+    ask();
+    manager.handleEvent("Notification", { session_id: A, notification_type: "permission_prompt" });
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
   it("stops the sound once the prompt is answered on the deck", () => {
     ask();
     send("Notification");
@@ -50,7 +62,7 @@ describe("playOnNotification", () => {
     expect(stops[0]).toHaveBeenCalledTimes(1);
   });
 
-  it("stops an idle session's sound when the user replies", () => {
+  it("stops the sound when the user replies in the terminal", () => {
     send("SessionStart");
     send("Notification");
     send("UserPromptSubmit");

@@ -228,7 +228,7 @@ export class SessionManager extends EventEmitter {
         return session;
     }
 
-    this.emit("sessionUpdated", session, event);
+    this.emit("sessionUpdated", session, event, payload);
     return session;
   }
 

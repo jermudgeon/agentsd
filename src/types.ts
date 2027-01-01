@@ -43,6 +43,8 @@ export interface HookPayload {
   tool_input?: unknown;
   /** Error message for PostToolUseFailure */
   error?: string;
+  /** What a Notification is about, such as "permission_prompt" or "idle_prompt" */
+  notification_type?: string;
   /** Notification text */
   message?: string;
   /** Model identifier (present on SessionStart) */
