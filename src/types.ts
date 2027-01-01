@@ -61,6 +61,15 @@ export interface PendingPermission {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** A background agent's permission prompt, which only the terminal can answer. */
+export interface TerminalPrompt {
+  toolName?: string;
+  toolInput?: unknown;
+  agentId: string;
+  /** Called once the prompt is no longer open. */
+  onClosed?: () => void;
+}
+
 export interface SessionState {
   id: string;
   state: State;
@@ -73,9 +82,11 @@ export interface SessionState {
   pendingPermission: PendingPermission | null;
   /** Further held requests from the same session, such as from parallel agents, oldest first. */
   heldBehind: PendingPermission[];
+  /** Background agents' prompts that are open in the terminal. */
+  terminalPrompts: TerminalPrompt[];
   /** Epoch ms when the session started waiting on the user; null when it is not waiting. */
   waitingSince: number | null;
-  /** True after a held permission timed out and the prompt was handed to the terminal. */
+  /** True when the deck holds nothing and the prompt is open in the terminal. */
   permissionInTerminal: boolean;
   /** PID of the Claude Code process, resolved from hook connection. */
   pid: number | null;

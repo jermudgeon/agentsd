@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import streamDeck from "@elgato/streamdeck";
 import { isSameCall, type SessionManager } from "./session-manager";
-import type { HookEventName, HookPayload, PendingPermission } from "./types";
+import type { HookEventName, HookPayload, PendingPermission, TerminalPrompt } from "./types";
 import { watchCallOutcome } from "./util/call-outcome";
 import { callerPid } from "./util/caller-pid";
 
@@ -30,6 +31,20 @@ const RECENT_CALLS = 20;
 function transcriptOf(call: HookPayload): string | undefined {
   if (!call.transcript_path || !call.agent_id) return call.transcript_path;
   return join(call.transcript_path.replace(/\.jsonl$/, ""), "subagents", `agent-${call.agent_id}.jsonl`);
+}
+
+/**
+ * True when a background agent made the call. Hook payloads do not say, but Claude Code records it in
+ * an undocumented file beside the agent's transcript. False when that file cannot be read.
+ */
+function isBackgroundAgent(call: HookPayload): boolean {
+  const transcript = call.agent_id && transcriptOf(call);
+  if (!transcript) return false;
+  try {
+    return JSON.parse(readFileSync(transcript.replace(/\.jsonl$/, ".meta.json"), "utf8")).requestShape === "background";
+  } catch {
+    return false;
+  }
 }
 
 export interface HookServerOptions {
@@ -150,6 +165,21 @@ export class HookServer {
 
     streamDeck.logger.debug(`Hook request: ${validEvent} session=${payload.session_id ?? "unknown"}`);
 
+    // Claude Code shows a background agent's prompt only after this hook answers, so holding the
+    // response would hide the prompt from the terminal. Answer with no decision instead.
+    if (validEvent === "PermissionRequest" && isBackgroundAgent(payload)) {
+      const id = payload.session_id;
+      streamDeck.logger.info(`PermissionRequest: leaving background agent ${payload.agent_id}'s prompt to the terminal for session=${id} tool=${payload.tool_name ?? "unknown"}`);
+      this.sessionManager.handleEvent(validEvent, payload);
+      const prompt: TerminalPrompt = { toolName: payload.tool_name, toolInput: payload.tool_input, agentId: payload.agent_id! };
+      prompt.onClosed = this.watchOutcome(id, prompt, () => this.sessionManager.closeTerminalPrompt(id, prompt));
+      this.sessionManager.addTerminalPrompt(id, prompt);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+      this.resolveCallerPid(req, id);
+      return;
+    }
+
     // PermissionRequest: hold the response open
     if (validEvent === "PermissionRequest") {
       streamDeck.logger.info(`PermissionRequest: holding response for session=${payload.session_id} tool=${payload.tool_name ?? "unknown"}`);
@@ -167,11 +197,9 @@ export class HookServer {
       };
       // A request can end without the deck. On No in the terminal, Claude Code closes the connection.
       // On Yes, or when its own countdown runs out, it leaves the connection open and only the
-      // transcript shows it. PermissionRequest has no call id, so take it from the call's PreToolUse.
+      // transcript shows it.
       const release = (): void => this.sessionManager.releaseHeld(id, pending);
-      const call = this.recentCalls.get(id)?.find((c) => isSameCall(pending, c));
-      const transcript = call && transcriptOf(call);
-      const stopWatching = call?.tool_use_id && transcript ? watchCallOutcome(transcript, call.tool_use_id, release) : undefined;
+      const stopWatching = this.watchOutcome(id, pending, release);
       res.once("close", () => {
         stopWatching?.();
         release();
@@ -195,6 +223,16 @@ export class HookServer {
 
     // Resolve PID from the remote port (fire-and-forget, don't block response)
     this.resolveCallerPid(req, payload.session_id);
+  }
+
+  /**
+   * Watch the transcript for the outcome of the call a prompt is about. PermissionRequest has no call
+   * id, so take it from the call's PreToolUse. Returns a function that stops watching.
+   */
+  private watchOutcome(sessionId: string, prompt: Pick<PendingPermission, "toolName" | "toolInput">, onSettled: () => void): (() => void) | undefined {
+    const call = this.recentCalls.get(sessionId)?.find((c) => isSameCall(prompt, c));
+    const transcript = call && transcriptOf(call);
+    return call?.tool_use_id && transcript ? watchCallOutcome(transcript, call.tool_use_id, onSettled) : undefined;
   }
 
   /**
