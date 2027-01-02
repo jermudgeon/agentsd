@@ -63,13 +63,15 @@ export interface PendingPermission {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** A background agent's permission prompt, which only the terminal can answer. */
+/** A background agent's permission prompt, which the terminal shows. */
 export interface TerminalPrompt {
   toolName?: string;
   toolInput?: unknown;
   agentId: string;
   /** True while the terminal is known to show a permission prompt. The deck ignores this one otherwise. */
   shown?: boolean;
+  /** Answers the prompt. Set while Claude Code relays it to the deck; without it, only the terminal can answer. */
+  answer?: (allow: boolean) => void;
   /** Called once the prompt is no longer open. */
   onClosed?: () => void;
 }

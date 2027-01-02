@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -343,6 +344,108 @@ describe("HookServer: permission prompts from agents", () => {
       manager.resolveOldest(true);
       await held;
       expect(manager.attentionQueue).toEqual([]);
+    });
+  });
+
+  describe("relayed by Claude Code's permission channel", () => {
+    let channel: ChildProcess;
+    let sent: { id?: number; method?: string; params?: unknown; result?: { capabilities?: unknown } }[];
+    const write = (message: object) => channel.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    const ask = (request_id = "abcde", tool_name = "Bash", args: object = input) =>
+      write({ method: "notifications/claude/channel/permission_request", params: { request_id, tool_name, description: "", input_preview: JSON.stringify(args) } });
+    const verdicts = () => sent.filter((m) => m.method === "notifications/claude/channel/permission").map((m) => m.params);
+    const answerable = () => vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+    const settle = () => new Promise((r) => setTimeout(r, 200));
+
+    /** Starts the real channel, as a child of this process, which the session is set to belong to. */
+    function startChannel() {
+      manager.setSessionPid(SESSION_A, process.pid);
+      sent = [];
+      channel = spawn(process.execPath, [join(import.meta.dirname, "../scripts/permission-channel.mjs")], {
+        env: { ...process.env, AGENTSD_PORT: String(server.listeningPort) },
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+      let rest = "";
+      channel.stdout!.on("data", (chunk) => {
+        const lines = (rest + chunk).split("\n");
+        rest = lines.pop()!;
+        sent.push(...lines.map((l) => JSON.parse(l)));
+      });
+    }
+    afterEach(() => void channel?.kill());
+
+    it("declares itself a permission channel", async () => {
+      await startServer();
+      startChannel();
+      write({ id: 1, method: "initialize", params: {} });
+      await vi.waitFor(() => expect(sent[0]?.result?.capabilities).toEqual({ experimental: { "claude/channel": {}, "claude/channel/permission": {} } }));
+    });
+
+    it.each([[true, "allow"], [false, "deny"]])("the deck's answer %s is sent back as %s", async (allow, behavior) => {
+      await agentAsks(background);
+      startChannel();
+      ask();
+      await answerable();
+      expect(manager.terminalSession).toBeUndefined();
+      expect(manager.resolveOldestAlwaysAllow()).toBeNull();
+      expect(manager.resolveOldest(allow)).toBe(SESSION_A);
+      expect(manager.attentionQueue).toEqual([]);
+      await vi.waitFor(() => expect(verdicts()).toEqual([{ request_id: "abcde", behavior }]));
+    });
+
+    it("answers a tool other than Bash, and recognises a command whose whitespace was folded", async () => {
+      await agentAsks(background);
+      const edit = { file_path: "/x", content: "a\n  b" };
+      await post("PermissionRequest", { ...call, tool_name: "Write", tool_input: { ...edit, content: "other" } });
+      await post("PermissionRequest", { ...call, tool_name: "Write", tool_input: edit });
+      startChannel();
+      ask("fghij", "Write", { ...edit, content: "a b" });
+      await answerable();
+      manager.resolveOldest(true);
+      await vi.waitFor(() => expect(verdicts()).toEqual([{ request_id: "fghij", behavior: "allow" }]));
+      expect(manager.activeSession?.terminalPrompts.map((p) => p.toolInput)).toEqual([input, { ...edit, content: "other" }]);
+    });
+
+    it("sends no verdict when the prompt is settled in the terminal", async () => {
+      await agentAsks(background);
+      startChannel();
+      ask();
+      await answerable();
+      await post("PostToolUse", call);
+      expect(manager.attentionQueue).toEqual([]);
+      await settle();
+      expect(verdicts()).toEqual([]);
+    });
+
+    it("leaves the prompt to the terminal once the channel is gone", async () => {
+      await agentAsks(background);
+      startChannel();
+      ask();
+      await answerable();
+      channel.kill();
+      await vi.waitFor(() => expect(manager.terminalSession?.id).toBe(SESSION_A));
+      expect(manager.resolveOldest(true)).toBeNull();
+    });
+
+    it("does not take a prompt the deck already holds, or one from another process", async () => {
+      await agentAsks(background);
+      startChannel();
+      const held = post("PermissionRequest", { tool_name: "Write", tool_input: {} });
+      await answerable();
+      ask("fghij", "Write", {});
+      await settle();
+      manager.resolveOldest(true);
+      expect((await (await held).json()).hookSpecificOutput.decision.behavior).toBe("allow");
+      manager.setSessionPid(SESSION_A, 1);
+      ask();
+      await settle();
+      expect(manager.waitingSession).toBeUndefined();
+      expect(verdicts()).toEqual([]);
+    });
+
+    it("400 on a relay request that is not JSON", async () => {
+      await startServer();
+      expect((await fetch(`${baseUrl}/relay`, { method: "POST", body: "x" })).status).toBe(400);
     });
   });
 

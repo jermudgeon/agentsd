@@ -5,6 +5,7 @@ import type { HookEventName, HookPayload, PendingPermission, SessionSnapshot, Se
 import { State } from "./types";
 import { extractModel } from "./util/transcript";
 import { configDirFromTranscript } from "./usage/accounts";
+import { canAnswer, relayedPrompt } from "./session-view";
 
 /** Prune idle/disconnected sessions with no activity for 1 minute. */
 const STALE_MS = 60 * 1000;
@@ -17,6 +18,17 @@ export function isSameCall(pending: Pick<PendingPermission, "toolName" | "toolIn
     pending.toolName === payload.tool_name &&
     JSON.stringify(pending.toolInput) === JSON.stringify(payload.tool_input)
   );
+}
+
+/** True when a relayed preview describes the call. Claude Code folds whitespace in it, and may shorten or mask values. */
+function matchesPreview(toolInput: unknown, preview: string): boolean {
+  try {
+    const shown = JSON.parse(preview) as Record<string, unknown>;
+    return Object.entries(toolInput as object).every(([key, value]) =>
+      typeof value !== "string" || (typeof shown[key] === "string" && shown[key].trim() === value.replace(/\s+/g, " ").trim()));
+  } catch {
+    return false;
+  }
 }
 
 /** Events that show a terminal permission prompt was answered. */
@@ -337,6 +349,36 @@ export class SessionManager extends EventEmitter {
     this.emit("sessionUpdated", session, "PermissionRequest");
   }
 
+  /**
+   * Let the deck answer a background agent's prompt that Claude Code relays from the process `pid`.
+   * Returns the prompt, or undefined when it is not one the deck leaves to the terminal.
+   */
+  relayPrompt(pid: number, toolName: string, preview: string, answer: (allow: boolean) => void): TerminalPrompt | undefined {
+    for (const session of this.sessions.values()) {
+      if (session.pid !== pid) continue;
+      const open = session.terminalPrompts.filter((p) => !p.answer && p.toolName === toolName);
+      const prompt = open.find((p) => matchesPreview(p.toolInput, preview)) ?? open[0];
+      if (!prompt) continue;
+      prompt.answer = answer;
+      prompt.shown = true;
+      if (!session.pendingPermission) {
+        session.permissionInTerminal = true;
+        session.state = State.AWAITING_PERMISSION;
+        this.syncWaiting(session);
+      }
+      this.emit("sessionUpdated", session, "PermissionRequest");
+      return prompt;
+    }
+    return undefined;
+  }
+
+  /** The relay went away: only the terminal can answer the prompt now. */
+  endRelay(prompt: TerminalPrompt): void {
+    prompt.answer = undefined;
+    const session = [...this.sessions.values()].find((s) => s.terminalPrompts.includes(prompt));
+    if (session) this.emit("sessionUpdated", session, "PermissionRequest");
+  }
+
   private endTerminalWait(session: SessionState): void {
     if (session.pendingPermission) return;
     if (session.state === State.AWAITING_PERMISSION) session.state = State.PROCESSING;
@@ -367,7 +409,7 @@ export class SessionManager extends EventEmitter {
   get attentionQueue(): SessionState[] {
     return [...this.sessions.values()]
       .filter((s) => s.waitingSince !== null)
-      .sort((a, b) => Number(!a.pendingPermission) - Number(!b.pendingPermission) || a.waitingSince! - b.waitingSince!);
+      .sort((a, b) => Number(!canAnswer(a)) - Number(!canAnswer(b)) || a.waitingSince! - b.waitingSince!);
   }
 
   /** The session the deck describes: the first waiting one, else the active session. */
@@ -375,10 +417,10 @@ export class SessionManager extends EventEmitter {
     return this.attentionQueue[0] ?? this.activeSession;
   }
 
-  /** The oldest waiting session, when the deck can answer it (a held request); otherwise undefined. */
+  /** The oldest waiting session, when the deck can answer it; otherwise undefined. */
   get waitingSession(): SessionState | undefined {
     const head = this.attentionQueue[0];
-    return head?.pendingPermission ? head : undefined;
+    return head && canAnswer(head) ? head : undefined;
   }
 
   /** The oldest session whose permission prompt only the terminal can answer, when the deck has none to answer. */
@@ -431,7 +473,7 @@ export class SessionManager extends EventEmitter {
     else if (session.waitingSince === null) session.waitingSince = Date.now();
   }
 
-  /** Answer the oldest held request. Returns its session id, or null when nothing is held. */
+  /** Answer the oldest request the deck can answer. Returns its session id, or null when there is none. */
   resolveOldest(allow: boolean): string | null {
     const session = this.waitingSession;
     return session && this.resolvePermission(session.id, allow) ? session.id : null;
@@ -466,6 +508,12 @@ export class SessionManager extends EventEmitter {
 
   resolvePermission(sessionId: string, allow: boolean, reason?: string): boolean {
     const session = this.sessions.get(sessionId);
+    const relayed = session && !session.pendingPermission && relayedPrompt(session);
+    if (relayed) {
+      relayed.answer?.(allow);
+      this.closeTerminalPrompt(sessionId, relayed);
+      return true;
+    }
     if (!session?.pendingPermission) return false;
 
     const decision = allow
