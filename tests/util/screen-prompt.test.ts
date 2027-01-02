@@ -43,6 +43,23 @@ describe("screenAsksFor", () => {
     expect(screenAsksFor(SCREEN.replace(" ❯ 1. Yes\n   2. No", "   1. Yes\n ❯ 2. No"), COMMAND)).toBe(true);
   });
 
+  describe("a command of one line, which has no bar beside it", () => {
+    const start = SCREEN.indexOf(EDGE) + EDGE.length + 1;
+    const end = SCREEN.indexOf(EDGE, start);
+    const oneLine = (shown: string) => SCREEN.slice(0, start) + shown + SCREEN.slice(end);
+
+    it("is recognised, wrapped or not", () => {
+      expect(screenAsksFor(oneLine(' ls /tmp | head -3; echo "test"\n'), 'ls /tmp | head -3; echo "test"')).toBe(true);
+      expect(screenAsksFor(oneLine(" make one\n two\n"), "make one two")).toBe(true);
+    });
+
+    it("is rejected when it differs or is shortened", () => {
+      expect(screenAsksFor(oneLine(" make one\n"), "make one two")).toBe(false);
+      expect(screenAsksFor(oneLine(" make one …\n"), "make one two")).toBe(false);
+      expect(screenAsksFor(oneLine("make one\n"), "make one")).toBe(false);
+    });
+  });
+
   it.each([
     ["another command", SCREEN, "rm -rf build"],
     ["a command with more after what is shown", SCREEN, `${COMMAND}\nrm -rf build`],

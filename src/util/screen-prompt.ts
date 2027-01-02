@@ -28,7 +28,9 @@ export function screenAsksFor(screen: string, command: string): boolean {
   const height = prompt.slice(top + 1).findIndex((l) => BOX_EDGE.test(l));
   if (top < 0 || height < 1) return false;
   const box = prompt.slice(top + 1, top + 1 + height);
-  if (!box.every((l) => GUTTER.test(l))) return false;
+  // Only a command of several lines is drawn with a bar beside it.
+  const indent = box.every((l) => GUTTER.test(l)) ? GUTTER : /^ /;
+  if (!box.every((l) => indent.test(l))) return false;
 
   const rest = prompt.slice(top + height + 2);
   const question = rest.findIndex((l) => QUESTION.test(l));
@@ -37,7 +39,7 @@ export function screenAsksFor(screen: string, command: string): boolean {
   if (footer.length !== 1 || !footer[0].includes("esc to cancel")) return false;
 
   const bare = (s: string) => s.replace(/\s+/g, "");
-  return bare(command) !== "" && bare(box.map((l) => l.replace(GUTTER, "")).join("")) === bare(command);
+  return bare(command) !== "" && bare(box.map((l) => l.replace(indent, "")).join("")) === bare(command);
 }
 
 export interface ScreenDeps {
