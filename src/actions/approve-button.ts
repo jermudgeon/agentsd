@@ -1,18 +1,18 @@
 import streamDeck, { action, type KeyDownEvent } from "@elgato/streamdeck";
 import { ManagedAction } from "./base";
 import { STATE_COLORS } from "../session-view";
+import { TerminalAnswerer } from "../terminal-answer";
 import { State } from "../types";
 import { iconButton, textButton } from "../util/svg";
-import { focusSessionTerminal } from "../util/terminal";
 
 @action({ UUID: "com.paultyng.agentsd.approve" })
 export class ApproveButton extends ManagedAction {
-  /** Answers the oldest held request. With none, raises the terminal that shows a permission prompt. */
+  private readonly answerer = new TerminalAnswerer();
+
+  /** Answers the oldest held request. With none, answers the oldest prompt that only a terminal shows. */
   override onKeyDown(_ev: KeyDownEvent): void {
-    const inTerminal = this.manager?.terminalSession;
-    if (inTerminal) {
-      streamDeck.logger.info(`Approve pressed: raising the terminal of session=${inTerminal.id}`);
-      if (inTerminal.pid) void focusSessionTerminal(inTerminal.pid);
+    if (this.manager?.terminalSession) {
+      void this.answerer.answerYes(this.manager);
       return;
     }
     const id = this.manager?.resolveOldest(true);
