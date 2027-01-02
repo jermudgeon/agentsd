@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import { sessionKeyView, statusLines, waitKind } from "../src/session-view";
 import { State } from "../src/types";
 
-const base = { state: State.IDLE, currentTool: null, activeWork: 0, lastError: null, permissionInTerminal: false, pendingPermission: null };
+const base = { state: State.IDLE, currentTool: null, activeWork: 0, lastError: null, permissionInTerminal: false, pendingPermission: null, terminalPrompts: [] };
 
 describe("waitKind", () => {
   it("tells a held request from a prompt in the terminal and from a question", () => {
     expect(waitKind({ ...base, state: State.AWAITING_PERMISSION, pendingPermission: {} as never })).toBe("held");
     expect(waitKind({ ...base, state: State.AWAITING_PERMISSION, permissionInTerminal: true })).toBe("terminal");
+    const relayed = { ...base, state: State.AWAITING_PERMISSION, permissionInTerminal: true, terminalPrompts: [{ agentId: "a", shown: true, answer: () => {} }] };
+    expect(waitKind(relayed)).toBe("held");
+    expect(statusLines(relayed, 0)).toEqual(["Permission?"]);
     expect(waitKind({ ...base, state: State.AWAITING_ELICITATION })).toBe("question");
   });
 

@@ -10,7 +10,8 @@ export class AlwaysAllowButton extends ManagedAction {
   }
 
   protected render(): void {
-    const awaiting = !!this.manager?.waitingSession;
+    // A relayed prompt takes only a one-time answer.
+    const awaiting = !!this.manager?.waitingSession?.pendingPermission;
     const icon = iconButton(
       awaiting ? "#d29922" : "#555555",
       `<path d="M32 72 L48 88 L80 56" stroke="white" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>

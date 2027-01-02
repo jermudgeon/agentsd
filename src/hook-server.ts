@@ -144,6 +144,8 @@ export class HookServer {
       return;
     }
 
+    if (url.pathname === "/relay") return this.handleRelay(req, res);
+
     const segments = url.pathname.split("/");
     const eventName = segments[2];
 
@@ -230,6 +232,37 @@ export class HookServer {
 
     // Resolve PID from the remote port (fire-and-forget, don't block response)
     this.resolveCallerPid(req, payload.session_id);
+  }
+
+  /**
+   * A permission prompt relayed by scripts/permission-channel.mjs. The response is held until the deck
+   * answers or the prompt is settled elsewhere. Only background agents' prompts are taken: the deck
+   * already holds the others' PermissionRequest hooks.
+   */
+  private async handleRelay(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const reply = (body: object): void => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    let asked: { pid?: unknown; tool_name?: unknown; input_preview?: unknown };
+    try {
+      asked = (await readJson(req)) as object;
+    } catch {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    const prompt = this.sessionManager.relayPrompt(Number(asked.pid), String(asked.tool_name), String(asked.input_preview), (allow) =>
+      reply({ behavior: allow ? "allow" : "deny" }));
+    if (!prompt) return reply({});
+    streamDeck.logger.info(`Relay: the deck can answer background agent ${prompt.agentId}'s prompt, tool=${prompt.toolName}`);
+    const onClosed = prompt.onClosed;
+    prompt.onClosed = () => {
+      onClosed?.();
+      reply({});
+    };
+    res.once("close", () => this.sessionManager.endRelay(prompt));
   }
 
   /**

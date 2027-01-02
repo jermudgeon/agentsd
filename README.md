@@ -34,10 +34,27 @@ npm run hooks:install        # add Claude Code HTTP hooks to ~/.claude/settings.
 
 After linking, restart the Stream Deck app. The actions appear under "Claude Code" in the action list.
 
+### Answer background agents' prompts from the deck
+
+Without this, a background agent's prompt can only be answered in its terminal. Claude Code can also relay such prompts through a [channel](https://code.claude.com/docs/en/channels-reference#relay-permission-prompts), which is a research preview and may change. Add the channel once, from this folder:
+
+```sh
+claude mcp add --scope user agentsd -- node "$PWD/scripts/permission-channel.mjs"
+```
+
+Then start each session with it, and confirm the prompt Claude Code shows at startup:
+
+```sh
+claude --dangerously-load-development-channels server:agentsd
+```
+
+On a Team or Enterprise plan, an owner must have enabled channels.
+
 ### Uninstall
 
 ```sh
 npm run hooks:uninstall      # remove hooks from ~/.claude/settings.json
+claude mcp remove --scope user agentsd   # remove the channel, if you added it
 npm run unlink               # unregister plugin
 ```
 
@@ -88,7 +105,7 @@ npm run debug:hooks  # interactive hook event probe
 - **Auto-foreground**: Permission requests and elicitations automatically bring their session to the active slot.
 - **Permission queue**: Multiple sessions can have pending permissions simultaneously. They're foregrounded in arrival order; resolving one auto-advances to the next. A prompt only the terminal can answer never blocks one the deck can.
 - **Permission timeout**: 12 hours, then the prompt stays in the terminal only. The deck never denies on its own.
-- **Agents**: Prompts from foreground agents can be answered on the deck. A background agent's prompt is left to the terminal, because Claude Code does not show it there while the deck holds it; the deck shows the session as waiting in the terminal as soon as Claude Code's status file says a prompt is open, and stops once it says otherwise. If that file cannot be read, it waits for the `permission_prompt` notification, about 6 seconds later.
+- **Agents**: Prompts from foreground agents can be answered on the deck. A background agent's prompt is left to the terminal, because Claude Code does not show it there while the deck holds it; the deck shows the session as waiting in the terminal as soon as Claude Code's status file says a prompt is open, and stops once it says otherwise. If that file cannot be read, it waits for the `permission_prompt` notification, about 6 seconds later. In a session started with the [permission channel](#answer-background-agents-prompts-from-the-deck), Approve and Deny answer the prompt while the terminal still shows it.
 - **Settled elsewhere**: The deck lets go of the request when you answer in the terminal, or when Claude Code blocks it because its own countdown ran out. Exception: after a Yes to a read-only command, it lets go when the command finishes.
 - **Notification sound**: Plays the macOS Glass sound when Claude Code sends a notification (such as for a prompt left open for about 6 seconds), and stops it once you answer. An idle session makes no sound.
 - **Stale pruning**: Idle or disconnected sessions with no activity for 60s are automatically removed.
