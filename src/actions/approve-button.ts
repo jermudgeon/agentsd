@@ -3,7 +3,7 @@ import { ManagedAction } from "./base";
 import { STATE_COLORS } from "../session-view";
 import { TerminalAnswerer } from "../terminal-answer";
 import { State } from "../types";
-import { iconButton, textButton } from "../util/svg";
+import { iconButton } from "../util/svg";
 
 @action({ UUID: "com.paultyng.agentsd.approve" })
 export class ApproveButton extends ManagedAction {
@@ -20,17 +20,10 @@ export class ApproveButton extends ManagedAction {
   }
 
   protected render(): void {
-    if (this.manager?.terminalSession) {
-      const image = textButton(STATE_COLORS[State.AWAITING_PERMISSION], ["In terminal"]);
-      for (const act of this.keyActions()) {
-        act.setTitle("");
-        act.setImage(image);
-      }
-      return;
-    }
+    const inTerminal = !!this.manager?.terminalSession;
     const awaiting = !!this.manager?.waitingSession;
     const icon = iconButton(
-      awaiting ? "#1a7f37" : "#555555",
+      inTerminal ? STATE_COLORS[State.AWAITING_PERMISSION] : awaiting ? "#1a7f37" : "#555555",
       `<path d="M40 72 L62 94 L104 52" stroke="white" stroke-width="10" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`,
     );
     for (const act of this.keyActions()) {
