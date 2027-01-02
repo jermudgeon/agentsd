@@ -437,6 +437,20 @@ describe("HookServer lifecycle", () => {
     server = new HookServer(manager, port);
     await expect(server.start()).resolves.toBeUndefined();
   });
+
+  it("a held request gets its no-decision answer when the manager and server stop", async () => {
+    await startServer();
+    const held = fetch(`${baseUrl}/hooks/PermissionRequest`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: SESSION_A, tool_name: "Bash", tool_input: {} }),
+    });
+    await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+
+    manager.stop();
+    await server.stop();
+
+    expect(await (await held).json()).toEqual({});
+  });
 });
 
 describe("HookServer caller PID lookup", () => {

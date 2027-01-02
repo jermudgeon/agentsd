@@ -80,12 +80,19 @@ hookServer.start().then(() => {
 
 sessionManager.start();
 
-// Graceful shutdown
+// Graceful shutdown. The open WebSocket to Stream Deck keeps the process alive, and Stream Deck
+// relaunches the plugin only after the process ends, so exit even if a step fails.
 async function shutdown(): Promise<void> {
-  streamDeck.logger.info("Shutting down...");
-  sessionManager.stop();
-  usagePoller.stop();
-  await hookServer.stop();
+  try {
+    streamDeck.logger.info("Shutting down...");
+    sessionManager.stop();
+    usagePoller.stop();
+    await hookServer.stop();
+  } catch (err) {
+    streamDeck.logger.error(`Shutdown failed: ${err}`);
+  } finally {
+    process.exit(0);
+  }
 }
 
 process.on("SIGTERM", () => { shutdown(); });
