@@ -233,6 +233,7 @@ describe("HookServer: permission prompts from agents", () => {
     await post("PreToolUse", { ...call, tool_use_id: id });
     return post("PermissionRequest", call);
   }
+  const notify = (notification_type = "permission_prompt") => post("Notification", { notification_type });
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "agentsd-agent-"));
@@ -244,14 +245,54 @@ describe("HookServer: permission prompts from agents", () => {
   it("leaves a background agent's prompt to the terminal at once, and the deck cannot answer it", async () => {
     const res = await agentAsks(background);
     expect(await res.json()).toEqual({});
+    await notify();
     expect(manager.activeSession?.state).toBe(State.AWAITING_PERMISSION);
     expect(manager.activeSession?.permissionInTerminal).toBe(true);
+    expect(manager.terminalSession?.id).toBe(SESSION_A);
     expect(manager.waitingSession).toBeUndefined();
     expect(manager.resolveOldest(true)).toBeNull();
   });
 
+  it("does not show a background agent's prompt until Claude Code notifies about a permission prompt", async () => {
+    await agentAsks(background);
+    expect(manager.attentionQueue).toEqual([]);
+    expect(manager.activeSession?.state).toBe(State.PROCESSING);
+    await notify("idle_prompt");
+    expect(manager.attentionQueue).toEqual([]);
+    await notify();
+    expect(manager.attentionQueue.map((s) => s.id)).toEqual([SESSION_A]);
+  });
+
+  it("shows a background agent's prompt after the main turn has stopped", async () => {
+    await agentAsks(background);
+    await post("Stop");
+    await notify();
+    expect(manager.terminalSession?.id).toBe(SESSION_A);
+  });
+
+  it("never shows a background agent's prompt that settled before the notification", async () => {
+    await agentAsks(background);
+    await post("PostToolUse", call);
+    await notify();
+    expect(manager.attentionQueue).toEqual([]);
+  });
+
+  it("takes a notification to be about the held request when there is one", async () => {
+    await agentAsks(background);
+    const held = post("PermissionRequest", { tool_name: "Write", tool_input: {} });
+    await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+    await notify();
+    expect(manager.terminalSession).toBeUndefined();
+    manager.resolveOldest(true);
+    await held;
+    expect(manager.attentionQueue).toEqual([]);
+    await notify();
+    expect(manager.terminalSession?.id).toBe(SESSION_A);
+  });
+
   it("keeps showing a background agent's prompt through other work, until its own call settles", async () => {
     await agentAsks(background);
+    await notify();
     await post("PostToolUse", { tool_name: "Read", tool_input: {} });
     await post("UserPromptSubmit");
     await post("Stop");
@@ -267,6 +308,7 @@ describe("HookServer: permission prompts from agents", () => {
     ["the agent stops", "SubagentStop", { agent_id: AGENT }],
   ])("stops showing a background agent's prompt when %s", async (_name, event, body) => {
     await agentAsks(background);
+    await notify();
     await post(event, body);
     expect(manager.attentionQueue).toEqual([]);
     expect(manager.activeSession?.permissionInTerminal).toBe(false);
@@ -274,6 +316,7 @@ describe("HookServer: permission prompts from agents", () => {
 
   it("goes back to showing a background agent's prompt after the deck answers another one", async () => {
     await agentAsks(background);
+    await notify();
     const held = post("PermissionRequest", { tool_name: "Write", tool_input: {} });
     await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
     manager.resolveOldest(true);

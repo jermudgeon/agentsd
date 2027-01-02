@@ -67,7 +67,7 @@ npm run debug:hooks  # interactive hook event probe
 | **Session Dial** | Encoder | Rotate to cycle sessions. Same info as Session button in dial feedback. |
 | **Status** | Button | Current state (`Working`, `Permission?`, `Question?`, `Idle`, `Error`), tool name, active work count (subagents + tasks). |
 | **Mode** | Button | Permission mode (`Default`, `Plan`, `Auto`, etc.) and model name. |
-| **Approve** | Button | Approve pending permission. Green when active, gray otherwise. |
+| **Approve** | Button | Approve pending permission. Green when active, gray otherwise. Amber `In terminal` when only the terminal can answer: press to bring that terminal to the front. |
 | **Always Allow** | Button | Approve and add session-scoped allow rule for the tool. Gold when active, gray otherwise. |
 | **Deny** | Button | Deny pending permission. Red when active, gray otherwise. |
 | **Stop** | Button | Send Ctrl+C interrupt to frontmost Ghostty terminal. Red when a session is active. |
@@ -88,7 +88,7 @@ npm run debug:hooks  # interactive hook event probe
 - **Auto-foreground**: Permission requests and elicitations automatically bring their session to the active slot.
 - **Permission queue**: Multiple sessions can have pending permissions simultaneously. They're foregrounded in arrival order; resolving one auto-advances to the next. A prompt only the terminal can answer never blocks one the deck can.
 - **Permission timeout**: 12 hours, then the prompt stays in the terminal only. The deck never denies on its own.
-- **Agents**: Prompts from foreground agents can be answered on the deck. A background agent's prompt is left to the terminal, because Claude Code does not show it there while the deck holds it; the deck shows the session as waiting in the terminal.
+- **Agents**: Prompts from foreground agents can be answered on the deck. A background agent's prompt is left to the terminal, because Claude Code does not show it there while the deck holds it; the deck shows the session as waiting in the terminal once Claude Code sends its `permission_prompt` notification, about 6 seconds later.
 - **Settled elsewhere**: The deck lets go of the request when you answer in the terminal, or when Claude Code blocks it because its own countdown ran out. Exception: after a Yes to a background agent or to a read-only command, it lets go when the command finishes.
 - **Notification sound**: Plays the macOS Glass sound when Claude Code sends a notification (such as for a prompt left open for about 6 seconds), and stops it once you answer. An idle session makes no sound.
 - **Stale pruning**: Idle or disconnected sessions with no activity for 60s are automatically removed.

@@ -22,6 +22,11 @@ export function isSameCall(pending: Pick<PendingPermission, "toolName" | "toolIn
 /** Events that show a terminal permission prompt was answered. */
 const TERMINAL_ANSWERED = new Set<HookEventName>(["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "StopFailure"]);
 
+/** True when a background agent's prompt is known to be open in the terminal. */
+function hasShownPrompt(session: SessionState): boolean {
+  return session.terminalPrompts.some((p) => p.shown);
+}
+
 export class SessionManager extends EventEmitter {
   private readonly sessions = new Map<string, SessionState>();
   private pruneTimer: ReturnType<typeof setInterval> | null = null;
@@ -161,6 +166,13 @@ export class SessionManager extends EventEmitter {
     const prevState = session.state;
     let nextState = transition(session.state, event);
 
+    // The notification does not say which prompt it is about, so a held request takes it.
+    if (event === "Notification" && payload.notification_type === "permission_prompt" && !session.pendingPermission && session.terminalPrompts.length > 0) {
+      for (const prompt of session.terminalPrompts) prompt.shown = true;
+      session.permissionInTerminal = true;
+      nextState = State.AWAITING_PERMISSION;
+    }
+
     // Guard: while a request is held, only answering it or the session's end may end the wait.
     // Other events come from parallel work, including the main turn stopping while a
     // background agent's request is still open.
@@ -170,7 +182,7 @@ export class SessionManager extends EventEmitter {
       nextState !== State.AWAITING_PERMISSION &&
       event !== "PermissionRequest" &&
       event !== "SessionEnd";
-    if (leavingWait && (session.pendingPermission || session.terminalPrompts.length > 0)) nextState = null;
+    if (leavingWait && (session.pendingPermission || hasShownPrompt(session))) nextState = null;
     // While the prompt is open in the terminal, only an event that shows it was answered
     // there may end the wait; a parallel PreToolUse must not.
     if (leavingWait && session.permissionInTerminal && event !== "Stop" && !TERMINAL_ANSWERED.has(event)) nextState = null;
@@ -295,13 +307,13 @@ export class SessionManager extends EventEmitter {
     this.advancePermissionQueue();
   }
 
-  /** Show a background agent's prompt as waiting in the terminal until its call settles or the agent stops. */
+  /**
+   * Track a background agent's prompt until its call settles or the agent stops. The deck shows it
+   * once Claude Code notifies that a permission prompt is waiting.
+   */
   addTerminalPrompt(sessionId: string, prompt: TerminalPrompt): void {
     const session = this.sessions.get(sessionId);
-    if (!session) return;
-    session.terminalPrompts.push(prompt);
-    session.permissionInTerminal = !session.pendingPermission;
-    this.emit("sessionUpdated", session, "PermissionRequest");
+    session?.terminalPrompts.push(prompt);
   }
 
   /** Stop showing a background agent's prompt. Does nothing if it is no longer shown. */
@@ -317,7 +329,7 @@ export class SessionManager extends EventEmitter {
     if (closed.length === 0) return;
     session.terminalPrompts = session.terminalPrompts.filter((p) => !closed.includes(p));
     for (const prompt of closed) prompt.onClosed?.();
-    if (session.terminalPrompts.length > 0 || session.pendingPermission) return;
+    if (!closed.some((p) => p.shown) || hasShownPrompt(session) || session.pendingPermission) return;
     if (session.state === State.AWAITING_PERMISSION) session.state = State.PROCESSING;
     session.permissionInTerminal = false;
     this.syncWaiting(session);
@@ -344,6 +356,11 @@ export class SessionManager extends EventEmitter {
     return head?.pendingPermission ? head : undefined;
   }
 
+  /** The oldest session whose permission prompt only the terminal can answer, when the deck has none to answer. */
+  get terminalSession(): SessionState | undefined {
+    return this.waitingSession ? undefined : this.attentionQueue.find((s) => s.state === State.AWAITING_PERMISSION);
+  }
+
   private heldRequests(session: SessionState): PendingPermission[] {
     return session.pendingPermission ? [session.pendingPermission, ...session.heldBehind] : [];
   }
@@ -362,7 +379,7 @@ export class SessionManager extends EventEmitter {
     if (session.pendingPermission === pending) session.pendingPermission = session.heldBehind.shift() ?? null;
     else session.heldBehind = session.heldBehind.filter((p) => p !== pending);
     if (!session.pendingPermission) {
-      session.permissionInTerminal = session.terminalPrompts.length > 0;
+      session.permissionInTerminal = hasShownPrompt(session);
       session.state = session.permissionInTerminal ? State.AWAITING_PERMISSION : stateAfterLast;
       this.removeFromPermissionQueue(session.id);
     }

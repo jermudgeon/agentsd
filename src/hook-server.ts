@@ -170,7 +170,6 @@ export class HookServer {
     if (validEvent === "PermissionRequest" && isBackgroundAgent(payload)) {
       const id = payload.session_id;
       streamDeck.logger.info(`PermissionRequest: leaving background agent ${payload.agent_id}'s prompt to the terminal for session=${id} tool=${payload.tool_name ?? "unknown"}`);
-      this.sessionManager.handleEvent(validEvent, payload);
       const prompt: TerminalPrompt = { toolName: payload.tool_name, toolInput: payload.tool_input, agentId: payload.agent_id! };
       prompt.onClosed = this.watchOutcome(id, prompt, () => this.sessionManager.closeTerminalPrompt(id, prompt));
       this.sessionManager.addTerminalPrompt(id, prompt);
