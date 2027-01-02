@@ -67,7 +67,7 @@ npm run debug:hooks  # interactive hook event probe
 | **Session Dial** | Encoder | Rotate to cycle sessions. Same info as Session button in dial feedback. |
 | **Status** | Button | Current state (`Working`, `Permission?`, `Question?`, `Idle`, `Error`), tool name, active work count (subagents + tasks). |
 | **Mode** | Button | Permission mode (`Default`, `Plan`, `Auto`, etc.) and model name. |
-| **Approve** | Button | Approve pending permission. Green when active, gray otherwise. Amber `In terminal` when only the terminal can answer: press to answer Yes there, or to bring that terminal to the front when its prompt cannot be checked. |
+| **Approve** | Button | Approve pending permission. Green when active, gray otherwise. Amber when only the terminal can answer: press to answer Yes there, or to bring that terminal to the front when its prompt cannot be checked. |
 | **Always Allow** | Button | Approve and add session-scoped allow rule for the tool. Gold when active, gray otherwise. |
 | **Deny** | Button | Deny pending permission. Red when active, gray otherwise. |
 | **Stop** | Button | Send Ctrl+C interrupt to frontmost Ghostty terminal. Red when a session is active. |
