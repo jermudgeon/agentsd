@@ -1,4 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { callerPid, lsofArgs, runBounded } from "../../src/util/caller-pid";
 
@@ -28,11 +30,18 @@ describe("callerPid", () => {
 
 describe("runBounded", () => {
   it("kills a child that outlives the timeout, and leaves no process behind", async () => {
-    const started = Date.now();
-    await expect(runBounded("sleep", ["30"], 200)).rejects.toThrow();
-    expect(Date.now() - started).toBeLessThan(5_000);
-    const left = spawnSync("pgrep", ["-f", "^sleep 30$"]).stdout.toString().trim();
-    expect(left).toBe("");
+    const dir = mkdtempSync(join(tmpdir(), "agentsd-bounded-"));
+    try {
+      const pidFile = join(dir, "pid");
+      const started = Date.now();
+      await expect(runBounded("sh", ["-c", 'echo $$ > "$0"; exec sleep 30', pidFile], 1_000)).rejects.toThrow();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("returns stdout when the child finishes in time", async () => {
