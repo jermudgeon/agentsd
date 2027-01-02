@@ -262,6 +262,42 @@ describe("SessionManager permission queue", () => {
     });
   });
 
+  describe("terminalSession", () => {
+    const notify = (id: string) => m.handleEvent("Notification", { session_id: id, notification_type: "permission_prompt" });
+    function agentPrompt(id: string) {
+      m.handleEvent("PreToolUse", { session_id: id, tool_name: "Bash" });
+      m.addTerminalPrompt(id, { toolName: "Bash", agentId: "abc" });
+    }
+
+    it("is set only when no other session has a request the deck can answer", () => {
+      m = new SessionManager();
+      agentPrompt(SESSION_A);
+      notify(SESSION_A);
+      expect(m.terminalSession?.id).toBe(SESSION_A);
+      m.handleEvent("PermissionRequest", { session_id: SESSION_B });
+      m.setPendingPermission(SESSION_B, makePendingPermission());
+      expect(m.terminalSession).toBeUndefined();
+      m.resolveOldest(true);
+      expect(m.terminalSession?.id).toBe(SESSION_A);
+    });
+
+    it("passes over an older question", () => {
+      m = new SessionManager();
+      m.handleEvent("Elicitation", { session_id: SESSION_B });
+      expect(m.terminalSession).toBeUndefined();
+      agentPrompt(SESSION_A);
+      notify(SESSION_A);
+      expect(m.terminalSession?.id).toBe(SESSION_A);
+    });
+
+    it("another session's notification does not show the prompt", () => {
+      m = new SessionManager();
+      agentPrompt(SESSION_A);
+      notify(SESSION_B);
+      expect(m.attentionQueue).toEqual([]);
+    });
+  });
+
   describe("requests only the user may answer", () => {
     const answer = (p: PendingPermission) => (p.res.end as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
 
