@@ -263,6 +263,89 @@ describe("HookServer: permission prompts from agents", () => {
     expect(manager.attentionQueue.map((s) => s.id)).toEqual([SESSION_A]);
   });
 
+  describe("with Claude Code's status file", () => {
+    // Transcripts sit in <config dir>/projects/<project>/, status files in <config dir>/sessions/.
+    let config: string;
+    const status = (body: object, sessionId = SESSION_A) =>
+      writeFile(join(config, "sessions", "42.json"), JSON.stringify({ sessionId, ...body }));
+    const waiting = { status: "waiting", waitingFor: "permission prompt" };
+    const shown = () => vi.waitFor(() => expect(manager.terminalSession?.id).toBe(SESSION_A));
+    const hidden = () => vi.waitFor(() => expect(manager.attentionQueue).toEqual([]));
+    const settle = () => new Promise((r) => setTimeout(r, 200));
+
+    beforeEach(async () => {
+      config = dir;
+      dir = join(config, "projects", "p");
+      await mkdir(dir, { recursive: true });
+      await mkdir(join(config, "sessions"));
+      await status({ status: "busy" });
+    });
+    afterEach(() => rm(config, { recursive: true, force: true }));
+
+    it("shows a background agent's prompt while the status says one is open, without a notification", async () => {
+      await agentAsks(background);
+      await settle();
+      expect(manager.attentionQueue).toEqual([]);
+      await status(waiting);
+      await shown();
+      await status({ status: "busy" });
+      await hidden();
+      expect(manager.activeSession?.state).toBe(State.PROCESSING);
+      await status(waiting);
+      await shown();
+    });
+
+    it("shows a prompt that was open before the watch began", async () => {
+      await status(waiting);
+      await agentAsks(background);
+      await shown();
+    });
+
+    it("ignores another session's status, other waits and unreadable files", async () => {
+      await agentAsks(background);
+      await status(waiting, "sess-other");
+      await settle();
+      await status({ status: "waiting", waitingFor: "input needed" });
+      await settle();
+      await writeFile(join(config, "sessions", "42.json"), '{"sessionId":');
+      await settle();
+      expect(manager.attentionQueue).toEqual([]);
+    });
+
+    it("keeps a prompt shown by a notification when the status never said one was open", async () => {
+      await agentAsks(background);
+      await notify();
+      await status({ status: "busy", again: true });
+      await settle();
+      expect(manager.terminalSession?.id).toBe(SESSION_A);
+    });
+
+    it("stops watching once the call has settled", async () => {
+      await agentAsks(background);
+      await status(waiting);
+      await shown();
+      await post("PostToolUse", call);
+      expect(manager.attentionQueue).toEqual([]);
+      await status({ ...waiting, again: true });
+      await settle();
+      expect(manager.attentionQueue).toEqual([]);
+    });
+
+    it("leaves a held request alone when the prompt closes", async () => {
+      await agentAsks(background);
+      await status(waiting);
+      await shown();
+      const held = post("PermissionRequest", { tool_name: "Write", tool_input: {} });
+      await vi.waitFor(() => expect(manager.waitingSession?.id).toBe(SESSION_A));
+      await status({ status: "busy" });
+      await settle();
+      expect(manager.waitingSession?.id).toBe(SESSION_A);
+      manager.resolveOldest(true);
+      await held;
+      expect(manager.attentionQueue).toEqual([]);
+    });
+  });
+
   it("shows a background agent's prompt after the main turn has stopped", async () => {
     await agentAsks(background);
     await post("Stop");
