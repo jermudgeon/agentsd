@@ -7,6 +7,8 @@ import { isSameCall, type SessionManager } from "./session-manager";
 import type { HookEventName, HookPayload, PendingPermission, TerminalPrompt } from "./types";
 import { watchCallOutcome } from "./util/call-outcome";
 import { callerPid } from "./util/caller-pid";
+import { watchPermissionPrompt } from "./util/session-status";
+import { configDirFromTranscript } from "./usage/accounts";
 
 const VALID_EVENTS = new Set<HookEventName>([
   "SessionStart", "SessionEnd", "UserPromptSubmit",
@@ -171,8 +173,14 @@ export class HookServer {
       const id = payload.session_id;
       streamDeck.logger.info(`PermissionRequest: leaving background agent ${payload.agent_id}'s prompt to the terminal for session=${id} tool=${payload.tool_name ?? "unknown"}`);
       const prompt: TerminalPrompt = { toolName: payload.tool_name, toolInput: payload.tool_input, agentId: payload.agent_id! };
-      prompt.onClosed = this.watchOutcome(id, prompt, () => this.sessionManager.closeTerminalPrompt(id, prompt));
+      const stopOutcome = this.watchOutcome(id, prompt, () => this.sessionManager.closeTerminalPrompt(id, prompt));
       this.sessionManager.addTerminalPrompt(id, prompt);
+      const configDir = configDirFromTranscript(payload.transcript_path);
+      const stopStatus = configDir ? watchPermissionPrompt(configDir, id, (open) => this.sessionManager.showTerminalPrompts(id, open)) : undefined;
+      prompt.onClosed = () => {
+        stopOutcome?.();
+        stopStatus?.();
+      };
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end("{}");
       this.resolveCallerPid(req, id);

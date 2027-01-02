@@ -68,7 +68,7 @@ export interface TerminalPrompt {
   toolName?: string;
   toolInput?: unknown;
   agentId: string;
-  /** True once Claude Code has notified that a permission prompt is waiting. The deck ignores the prompt until then. */
+  /** True while the terminal is known to show a permission prompt. The deck ignores this one otherwise. */
   shown?: boolean;
   /** Called once the prompt is no longer open. */
   onClosed?: () => void;

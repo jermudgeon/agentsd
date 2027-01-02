@@ -167,9 +167,7 @@ export class SessionManager extends EventEmitter {
     let nextState = transition(session.state, event);
 
     // The notification does not say which prompt it is about, so a held request takes it.
-    if (event === "Notification" && payload.notification_type === "permission_prompt" && !session.pendingPermission && session.terminalPrompts.length > 0) {
-      for (const prompt of session.terminalPrompts) prompt.shown = true;
-      session.permissionInTerminal = true;
+    if (event === "Notification" && payload.notification_type === "permission_prompt" && this.markShown(session)) {
       nextState = State.AWAITING_PERMISSION;
     }
 
@@ -309,11 +307,41 @@ export class SessionManager extends EventEmitter {
 
   /**
    * Track a background agent's prompt until its call settles or the agent stops. The deck shows it
-   * once Claude Code notifies that a permission prompt is waiting.
+   * once Claude Code's status or a notification says that a permission prompt is waiting.
    */
   addTerminalPrompt(sessionId: string, prompt: TerminalPrompt): void {
     const session = this.sessions.get(sessionId);
     session?.terminalPrompts.push(prompt);
+  }
+
+  /** Mark a session's background agents' prompts as open in the terminal. False when a held request is open instead. */
+  private markShown(session: SessionState): boolean {
+    if (session.pendingPermission || session.terminalPrompts.length === 0) return false;
+    for (const prompt of session.terminalPrompts) prompt.shown = true;
+    session.permissionInTerminal = true;
+    return true;
+  }
+
+  /** Show or hide a session's background agents' prompts, as its terminal opens or closes a permission prompt. */
+  showTerminalPrompts(sessionId: string, open: boolean): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.terminalPrompts.every((p) => !!p.shown === open)) return;
+    if (open) {
+      if (!this.markShown(session)) return;
+      session.state = State.AWAITING_PERMISSION;
+      this.syncWaiting(session);
+    } else {
+      for (const prompt of session.terminalPrompts) prompt.shown = false;
+      this.endTerminalWait(session);
+    }
+    this.emit("sessionUpdated", session, "PermissionRequest");
+  }
+
+  private endTerminalWait(session: SessionState): void {
+    if (session.pendingPermission) return;
+    if (session.state === State.AWAITING_PERMISSION) session.state = State.PROCESSING;
+    session.permissionInTerminal = false;
+    this.syncWaiting(session);
   }
 
   /** Stop showing a background agent's prompt. Does nothing if it is no longer shown. */
@@ -329,10 +357,7 @@ export class SessionManager extends EventEmitter {
     if (closed.length === 0) return;
     session.terminalPrompts = session.terminalPrompts.filter((p) => !closed.includes(p));
     for (const prompt of closed) prompt.onClosed?.();
-    if (!closed.some((p) => p.shown) || hasShownPrompt(session) || session.pendingPermission) return;
-    if (session.state === State.AWAITING_PERMISSION) session.state = State.PROCESSING;
-    session.permissionInTerminal = false;
-    this.syncWaiting(session);
+    if (closed.some((p) => p.shown) && !hasShownPrompt(session)) this.endTerminalWait(session);
   }
 
   /**
